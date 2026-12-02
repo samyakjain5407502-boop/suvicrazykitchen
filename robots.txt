@@ -3,4 +3,4 @@ Allow: /
 Disallow: /api/
 Disallow: /admin
 
-Sitemap: https://suviscrazykitchenfullstack.vercel.app/sitemap.xml
+Sitemap: https://suviscrazykitchen-5m3347srr-samyakjn011-5929.vercel.app/sitemap.xml

@@ -297,13 +297,16 @@ function validateAndPriceItems(requestedItems, liveMenu) {
 }
 
 
-async function sendCustomerWhatsAppAuto(order) {
+async function sendCustomerWhatsAppAuto(order, req) {
   const token = process.env.WHATSAPP_TOKEN || "";
   const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID || "";
   if (!token || !phoneId || !order || !order.customerPhone) return { sent: false, reason: "not_configured" };
   const to = "91" + normalizePhone(order.customerPhone);
+  const proto = (req && req.headers && req.headers["x-forwarded-proto"]) || "https";
+  const host = (req && req.headers && req.headers.host) || "";
+  const origin = (req && req.headers && req.headers.origin) || (host ? `${proto}://${host}` : "https://suviscrazykitchen-5m3347srr-samyakjn011-5929.vercel.app");
   const itemsText = (order.items || []).map(i => `• ${i.name} (${i.variantLabel}) × ${i.qty} = ₹${i.lineTotal}`).join("\n");
-  const msg = `Namaste ${order.customerName}! 🙏\nYour pre-order *#${order.id}* at *Suvi's Crazy Kitchen* (Wakad, Pune) has been received.\n\n${itemsText}\n\n*Total:* ₹${order.total}\n*Order Status:* ${order.orderStatus}\n*Payment:* ${order.paymentStatus}\n${order.pickupDate || order.pickupTime ? `*Preferred Slot:* ${order.pickupDate || ""} ${order.pickupTime || ""}\n` : ""}Track live status anytime using your mobile number:\nhttps://suviscrazykitchenfullstack.vercel.app/#/track-order`;
+  const msg = `Hello ${order.customerName},\nYour order at *Suvi's Crazy Kitchen* has been placed successfully!\n\n*Order ID:* #${order.id}\n${itemsText}\n\n*Total Amount:* ₹${order.total}\n*Order Status:* ${order.orderStatus}\n*Payment Status:* ${order.paymentStatus}\n${order.pickupDate || order.pickupTime ? `*Preferred Pickup Slot:* ${order.pickupDate || ""} ${order.pickupTime || ""}\n` : ""}\nTrack your order anytime using your mobile number:\n${origin}/#/track-order\n\nThank you for ordering from Suvi's Crazy Kitchen, Wakad, Pune.`;
   try {
     const resp = await fetch(`https://graph.facebook.com/v20.0/${phoneId}/messages`, {
       method: "POST",
@@ -452,7 +455,7 @@ module.exports = async function handler(req, res) {
         await setJson(cfg, KEYS.orders, orders.slice(0, 1000));
         if (idemKey) await setJson(cfg, `suvis:idem:${idemKey}`, cleanOrder, 86400);
 
-        const waNotify = await sendCustomerWhatsAppAuto(cleanOrder);
+        const waNotify = await sendCustomerWhatsAppAuto(cleanOrder, req);
         return res.status(200).json({ ok: true, connected: true, order: cleanOrder, whatsappAutoSent: Boolean(waNotify.sent) });
       }
 

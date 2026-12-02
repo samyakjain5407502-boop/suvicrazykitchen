@@ -13,7 +13,7 @@ Production-ready food ordering, UPI payment verification, order tracking, and ki
 ---
 
 ## Required Vercel Configuration (2 Minutes)
-1. **Upload all files** (including `api/store.js` and `api/catalog.js`) to your GitHub repo (`suviscrazykitchenfullstack`).
+1. **Upload all files** (including `api/store.js` and `api/catalog.js`) to your GitHub repo (`suviscrazykitchen`).
 2. In **Vercel Project Settings → Environment Variables**, add:
    - `ADMIN_PASSCODE` — Your private Kitchen Admin passcode (6+ characters; never exposed in frontend code).
    - `SESSION_SECRET` — Any random 32+ character string for signing `HttpOnly` admin session cookies.
