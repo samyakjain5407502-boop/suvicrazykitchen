@@ -41,19 +41,6 @@
     }
   }
 
-    // Mobile Hamburger Menu Drawer
-    if ($("mobileMenuToggleBtn") && $("mobileNavDrawer")) {
-      $("mobileMenuToggleBtn").addEventListener("click", () => {
-        const open = $("mobileNavDrawer").classList.toggle("open");
-        $("mobileMenuToggleBtn").setAttribute("aria-expanded", String(open));
-      });
-      $("mobileNavDrawer").querySelectorAll("a[data-route]").forEach(link => {
-        link.addEventListener("click", () => {
-          $("mobileNavDrawer").classList.remove("open");
-          $("mobileMenuToggleBtn").setAttribute("aria-expanded", "false");
-        });
-      });
-    }
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1447,8 +1434,8 @@
       <a href="#/menu" class="nav-link" data-route="menu">Menu</a>
       <a href="#/specialty" class="nav-link" data-route="specialty">Our Specialty</a>
       <a href="#/party-orders" class="nav-link" data-route="party-orders">Party Orders</a>
+      <a href="#/track-order" class="nav-link" data-route="track-order">Track Orders</a>
       <a href="#/contact" class="nav-link" data-route="contact">Contact</a>
-      <a href="#/track-order" class="nav-link" data-route="track-order">Track Order</a>
     </nav>
   </header>
 
@@ -1846,7 +1833,7 @@
       </div>
     </div>
     <div style="max-width:1180px; margin:1.6rem auto 0; padding-top:0.85rem; border-top:1px solid rgba(242,221,165,0.12); display:flex; justify-content:space-between; align-items:center; font-size:0.74rem; color:rgba(234,216,188,0.52);">
-      <span>© Suvi's Crazy Kitchen, Wakad, Pune &bull; <a href="#/track-order" data-route="track-order" style="color:#EAD8BC; text-decoration:underline;">Track Order</a> &bull; <a href="#/contact" data-route="contact" style="color:#EAD8BC; text-decoration:underline;">Policies</a></span>
+      <span>© Suvi's Crazy Kitchen, Wakad, Pune &bull; <a href="#/contact" data-route="contact" style="color:#EAD8BC; text-decoration:underline;">Policies</a></span>
       <a href="#/admin" data-route="admin" style="color:rgba(234,216,188,0.38); text-decoration:none; font-size:0.72rem; letter-spacing:0.04em;" title="Kitchen Management">· Staff Access</a>
     </div>
   </footer>
@@ -3484,6 +3471,33 @@
     hydrateFromCloud();
     const initialHash = (window.location.hash || "").replace(/^#\/?/, "");
     navigateTo(VALID_PAGES.includes(initialHash) ? initialHash : "home");
+  
+    // Mobile Hamburger Menu Drawer
+    (function initMobileMenu() {
+      const toggleBtn = $("mobileMenuToggleBtn");
+      const drawer = $("mobileNavDrawer");
+      if (!toggleBtn || !drawer) return;
+      const closeMenu = () => {
+        drawer.classList.remove("open");
+        toggleBtn.setAttribute("aria-expanded", "false");
+      };
+      toggleBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const isOpen = drawer.classList.toggle("open");
+        toggleBtn.setAttribute("aria-expanded", String(isOpen));
+      });
+      drawer.querySelectorAll("a[data-route]").forEach(link => {
+        link.addEventListener("click", closeMenu);
+      });
+      document.addEventListener("click", (e) => {
+        if (drawer.classList.contains("open") && !drawer.contains(e.target) && !toggleBtn.contains(e.target)) {
+          closeMenu();
+        }
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && drawer.classList.contains("open")) closeMenu();
+      });
+    })();
   </script>
 </body>
 </html>
