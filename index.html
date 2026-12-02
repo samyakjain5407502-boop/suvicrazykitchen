@@ -1435,15 +1435,16 @@
       <div class="track-card">
         <form id="trackOrderForm" style="display:grid; grid-template-columns:1fr 1fr auto; gap:0.75rem; align-items:end;">
           <div>
-            <label for="trackOrderIdInput" class="contact-label">Order ID *</label>
-            <input id="trackOrderIdInput" type="text" class="admin-input" placeholder="e.g., SCK-482910" required>
+            <label for="trackPhoneInput" class="contact-label">Mobile Number *</label>
+            <input id="trackPhoneInput" type="tel" maxlength="15" class="admin-input" placeholder="Enter 10-digit mobile number" required>
           </div>
           <div>
-            <label for="trackPhone4Input" class="contact-label">Last 4 Digits of Mobile *</label>
-            <input id="trackPhone4Input" type="tel" maxlength="4" pattern="[0-9]{4}" class="admin-input" placeholder="e.g., 2314" required>
+            <label for="trackOrderIdInput" class="contact-label">Order ID (Optional)</label>
+            <input id="trackOrderIdInput" type="text" class="admin-input" placeholder="Leave blank for all orders">
           </div>
-          <button type="submit" class="btn-primary" style="height:44px;">Track Status →</button>
+          <button type="submit" class="btn-primary" style="height:44px;">Track Orders →</button>
         </form>
+        <p style="font-size:0.76rem; color:var(--muted); margin:0.55rem 0 0;">Sirf apna <strong>10-digit Mobile Number</strong> daal kar bhi apne saare orders track kar sakte hain (Order ID optional hai).</p>
         <div id="trackResultBox" style="margin-top:1.2rem;"></div>
       </div>
     </section>
@@ -2296,7 +2297,7 @@
               </label>
               <div style="display:flex; gap:0.4rem; flex-wrap:wrap; justify-content:flex-end;">
                 ${o.paymentStatus !== "Verified" && o.paymentMethod === "upi" ? `<button type="button" class="btn-sm on" data-verify-pay="${escapeHtml(o.id)}">✓ Verify UPI</button>` : ""}
-                <a class="btn-sm" style="text-decoration:none;" target="_blank" rel="noopener" href="https://wa.me/91${String(o.customerPhone || "").replace(/\D/g, "").slice(-10)}?text=${encodeURIComponent(`Hello ${o.customerName}, update for your Suvi's Crazy Kitchen Order #${o.id}:\n• Order Status: *${o.orderStatus}*\n• Payment Status: *${o.paymentStatus}*`)}">WhatsApp</a>
+                <a class="btn-sm" style="text-decoration:none;" target="_blank" rel="noopener" href="https://wa.me/91${String(o.customerPhone || "").replace(/\D/g, "").slice(-10)}?text=${encodeURIComponent(`Namaste ${o.customerName}! 🙏 Update for your *Suvi's Crazy Kitchen* Order *#${o.id}*:\n${(o.items || []).map(it => `• ${it.name} × ${it.qty}`).join("\n")}\n• Total: ₹${o.total}\n• Order Status: *${o.orderStatus}*\n• Payment Status: *${o.paymentStatus}*\nTrack anytime with your mobile no.: https://suviscrazykitchenfullstack.vercel.app/#/track-order`)}">WhatsApp</a>
                 <button type="button" class="btn-sm off" data-del-order="${escapeHtml(o.id)}">Delete</button>
               </div>
             </div>
@@ -2673,13 +2674,21 @@
       savePersisted();
       renderAll();
 
-      const waUrl = `https://wa.me/${state.settings.whatsappPhone}?text=${encodeURIComponent(buildWhatsAppOrderText(finalOrder))}`;
+      const waKitchenUrl = `https://wa.me/${state.settings.whatsappPhone}?text=${encodeURIComponent(buildWhatsAppOrderText(finalOrder))}`;
+      const custPhone10 = String(finalOrder.customerPhone || "").replace(/\D/g, "").slice(-10);
+      const custWaText = `Namaste ${finalOrder.customerName}! 🙏\nYour pre-order *#${finalOrder.id}* at *Suvi's Crazy Kitchen* (Wakad, Pune) is logged.\n\n${(finalOrder.items || []).map(it => `• ${it.name} (${it.variantLabel || it.label || ""}) × ${it.qty} = ₹${Number(it.lineTotal || (it.qty * it.price))}`).join("\n")}\n\n*Total:* ₹${finalOrder.total}\n*Order Status:* ${finalOrder.orderStatus}\n*Payment Status:* ${finalOrder.paymentStatus}\n${(finalOrder.pickupDate || finalOrder.pickupTime) ? `*Preferred Slot:* ${finalOrder.pickupDate || ""} ${finalOrder.pickupTime || ""}\n` : ""}Track live status anytime using your mobile number:\n${window.location.origin}/#/track-order`;
+      const waCustomerUrl = `https://wa.me/91${custPhone10}?text=${encodeURIComponent(custWaText)}`;
+      const autoSentNote = (apiRes && apiRes.whatsappAutoSent)
+        ? `<div class="pay-badge pay-verified" style="margin-bottom:0.6rem;">✓ WhatsApp confirmation sent to +91 ${escapeHtml(custPhone10)}</div>`
+        : "";
+
       $("checkoutMainView").style.display = "none";
       $("drawerFootBar").style.display = "none";
       $("orderReceiptView").style.display = "block";
       $("orderReceiptView").innerHTML = `
         <div class="receipt-box">
           <h4>✓ Pre-Order #${escapeHtml(finalOrder.id)} Logged!</h4>
+          ${autoSentNote}
           <p style="font-size:0.85rem; color:var(--text); margin:0 0 0.55rem;">
             Thank you, <strong>${escapeHtml(finalOrder.customerName)}</strong>! Server-verified total: <strong>₹${finalOrder.total}</strong>.
           </p>
@@ -2688,11 +2697,12 @@
             ${paymentBadgeHtml(finalOrder.paymentStatus)}
           </div>
           <p style="font-size:0.78rem; color:var(--muted); margin:0 0 0.85rem;">
-            Save your Order ID (<strong>${escapeHtml(finalOrder.id)}</strong>) to check live status &amp; payment verification anytime on the <strong>Track Order</strong> page.
+            You can track your order anytime using your mobile number <strong>${escapeHtml(custPhone10)}</strong> (no Order ID needed!).
           </p>
           <div style="display:flex; flex-direction:column; gap:0.55rem;">
-            <a href="${waUrl}" target="_blank" rel="noopener" class="btn-primary">Send Order Receipt on WhatsApp →</a>
-            <button type="button" id="receiptTrackBtn" class="btn-secondary">Track Order #${escapeHtml(finalOrder.id)}</button>
+            <a href="${waKitchenUrl}" target="_blank" rel="noopener" class="btn-primary">Send Order to Kitchen on WhatsApp →</a>
+            <a href="${waCustomerUrl}" target="_blank" rel="noopener" class="btn-gold" style="text-align:center; text-decoration:none;">Get Copy on My WhatsApp (+91 ${escapeHtml(custPhone10)})</a>
+            <button type="button" id="receiptTrackBtn" class="btn-secondary">Track My Orders →</button>
             <button type="button" id="receiptDoneBtn" class="btn-sm" style="border:none; background:transparent; text-decoration:underline;">Continue Browsing</button>
           </div>
         </div>
@@ -2701,8 +2711,9 @@
       $("receiptTrackBtn").addEventListener("click", () => {
         closeDrawer();
         navigateTo("track-order");
-        $("trackOrderIdInput").value = finalOrder.id;
-        $("trackPhone4Input").value = String(finalOrder.customerPhone || "").slice(-4);
+        $("trackPhoneInput").value = custPhone10;
+        $("trackOrderIdInput").value = "";
+        $("trackOrderForm").dispatchEvent(new Event("submit"));
       });
       showToast(`Order #${finalOrder.id} confirmed!`);
     });
@@ -2729,77 +2740,93 @@
       if (e.key === "Escape" && $("cartBackdrop").classList.contains("open")) closeDrawer();
     });
 
-    // Customer Order Tracking & Late UTR Submission
+    // Customer Order Tracking (Mobile Number Only OR Order ID + Mobile) & Late UTR Submission
     $("trackOrderForm").addEventListener("submit", async (e) => {
       e.preventDefault();
+      const rawPhone = $("trackPhoneInput").value.replace(/\D/g, "");
+      const phone10 = rawPhone.slice(-10);
       const orderId = $("trackOrderIdInput").value.trim().toUpperCase();
-      const phoneLast4 = $("trackPhone4Input").value.replace(/\D/g, "").slice(-4);
       const box = $("trackResultBox");
+
+      if (phone10.length !== 10 && !(orderId && rawPhone.length >= 4)) {
+        box.innerHTML = `<div class="empty-state" style="color:#9E1C1C;">Please enter a valid 10-digit mobile number.</div>`;
+        return;
+      }
+
       box.innerHTML = `<div style="font-size:0.85rem; color:var(--muted);">Checking live kitchen status…</div>`;
 
-      let tr = null;
-      const res = await apiRequest("POST", { action: "track_order", orderId, phoneLast4 });
+      let list = [];
+      const payload = orderId
+        ? { action: "track_order", orderId, phone: phone10, phoneLast4: rawPhone.slice(-4) }
+        : { action: "track_order", phone: phone10 };
+
+      const res = await apiRequest("POST", payload);
       if (res && res.connected) {
         if (!res.ok) {
-          box.innerHTML = `<div class="empty-state" style="color:#9E1C1C;">${escapeHtml(res.error || "Order not found.")}</div>`;
+          box.innerHTML = `<div class="empty-state" style="color:#9E1C1C;">${escapeHtml(res.error || "No orders found.")}</div>`;
           return;
         }
-        tr = res.tracking;
+        list = Array.isArray(res.orders) && res.orders.length ? res.orders : (res.tracking ? [res.tracking] : []);
       } else {
-        const local = state.orders.find(o => String(o.id || "").toUpperCase() === orderId && String(o.customerPhone || "").replace(/\D/g, "").endsWith(phoneLast4));
-        if (!local) {
-          box.innerHTML = `<div class="empty-state" style="color:#9E1C1C;">Order not found. Please check your Order ID and last 4 mobile digits.</div>`;
+        const matches = state.orders.filter(o => {
+          const p = String(o.customerPhone || "").replace(/\D/g, "").slice(-10);
+          if (orderId) return String(o.id || "").toUpperCase() === orderId && p.endsWith(rawPhone.slice(-4));
+          return p === phone10;
+        }).slice(0, 10);
+        if (!matches.length) {
+          box.innerHTML = `<div class="empty-state" style="color:#9E1C1C;">No orders found for this mobile number. Please double-check and try again.</div>`;
           return;
         }
-        tr = {
+        list = matches.map(local => ({
           id: local.id, time: local.time, customerMasked: local.customerName,
           pickupDate: local.pickupDate, pickupTime: local.pickupTime,
           orderStatus: local.orderStatus || local.status || "Pending",
           paymentMethod: local.paymentMethod,
           paymentStatus: local.paymentStatus || "Awaiting Payment",
           hasUpiRef: Boolean(local.upiRef), total: local.total, isJain: local.isJain, items: local.items
-        };
+        }));
       }
 
       const steps = ["Pending", "Confirmed", "Preparing", "Ready for Pickup", "Completed"];
-      const curIdx = steps.indexOf(tr.orderStatus);
-      const timelineHtml = tr.orderStatus === "Cancelled"
-        ? `<div class="pay-badge pay-failed" style="margin:0.8rem 0;">Order Cancelled</div>`
-        : `<div class="track-timeline">${steps.map((st, idx) => `<div class="track-step ${idx < curIdx ? "done" : (idx === curIdx ? "current" : "")}">${idx < curIdx ? "✓ " : ""}${st}</div>`).join("")}</div>`;
-
-      const showUtrForm = tr.paymentMethod === "upi" && tr.paymentStatus !== "Verified" && tr.orderStatus !== "Cancelled";
-      box.innerHTML = `
-        <div style="background:#FFFBF3; border:1px solid var(--line-strong); border-radius:14px; padding:1.1rem;">
-          <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:0.5rem;">
-            <div>
-              <strong style="font-family:var(--serif); font-size:1.2rem; color:var(--maroon);">Order #${escapeHtml(tr.id)}</strong>
-              <div style="font-size:0.78rem; color:var(--muted);">Placed: ${escapeHtml(tr.time)} &bull; Customer: ${escapeHtml(tr.customerMasked)}</div>
+      box.innerHTML = `<div style="font-size:0.8rem; font-weight:700; color:var(--maroon); margin-bottom:0.7rem;">Found ${list.length} order${list.length > 1 ? "s" : ""} for mobile ending in ****${escapeHtml(rawPhone.slice(-4))}</div>` + list.map((tr) => {
+        const curIdx = steps.indexOf(tr.orderStatus);
+        const timelineHtml = tr.orderStatus === "Cancelled"
+          ? `<div class="pay-badge pay-failed" style="margin:0.8rem 0;">Order Cancelled</div>`
+          : `<div class="track-timeline">${steps.map((st, idx) => `<div class="track-step ${idx < curIdx ? "done" : (idx === curIdx ? "current" : "")}">${idx < curIdx ? "✓ " : ""}${st}</div>`).join("")}</div>`;
+        const showUtrForm = tr.paymentMethod === "upi" && tr.paymentStatus !== "Verified" && tr.orderStatus !== "Cancelled";
+        return `
+          <div style="background:#FFFBF3; border:1px solid var(--line-strong); border-radius:14px; padding:1.1rem; margin-bottom:0.9rem;">
+            <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:0.5rem;">
+              <div>
+                <strong style="font-family:var(--serif); font-size:1.2rem; color:var(--maroon);">Order #${escapeHtml(tr.id)}</strong>
+                <div style="font-size:0.78rem; color:var(--muted);">Placed: ${escapeHtml(tr.time)} &bull; Customer: ${escapeHtml(tr.customerMasked)}</div>
+              </div>
+              <div style="text-align:right;">
+                <div style="font-size:1.18rem; font-weight:800; color:var(--maroon);">₹${tr.total}</div>
+                ${paymentBadgeHtml(tr.paymentStatus)}
+              </div>
             </div>
-            <div style="text-align:right;">
-              <div style="font-size:1.18rem; font-weight:800; color:var(--maroon);">₹${tr.total}</div>
-              ${paymentBadgeHtml(tr.paymentStatus)}
+            ${timelineHtml}
+            ${(tr.pickupDate || tr.pickupTime) ? `<div style="font-size:0.82rem; font-weight:700; color:var(--maroon); margin-bottom:0.45rem;">Preferred Slot: ${escapeHtml(tr.pickupDate || "TBD")} ${escapeHtml(tr.pickupTime || "")}</div>` : ""}
+            <div style="font-size:0.83rem; color:var(--text);">
+              ${(tr.items || []).map(it => `• ${escapeHtml(it.name)} (${escapeHtml(it.variantLabel || it.label || "")}) × ${it.qty}`).join("<br>")}
             </div>
+            ${showUtrForm ? `
+              <form class="late-utr-form" data-utr-order="${escapeHtml(tr.id)}" style="margin-top:0.9rem; padding-top:0.8rem; border-top:1px dashed var(--line-strong); display:flex; gap:0.55rem; flex-wrap:wrap;">
+                <input type="text" minlength="6" maxlength="35" class="admin-input late-utr-input" style="flex:1; min-width:200px;" placeholder="Enter UPI UTR / Reference No. for verification" required>
+                <button type="submit" class="btn-primary" style="padding:0.45rem 1rem; font-size:0.82rem;">Submit UTR</button>
+              </form>
+            ` : ""}
           </div>
-          ${timelineHtml}
-          ${(tr.pickupDate || tr.pickupTime) ? `<div style="font-size:0.82rem; font-weight:700; color:var(--maroon); margin-bottom:0.45rem;">Preferred Slot: ${escapeHtml(tr.pickupDate || "TBD")} ${escapeHtml(tr.pickupTime || "")}</div>` : ""}
-          <div style="font-size:0.83rem; color:var(--text);">
-            ${(tr.items || []).map(it => `• ${escapeHtml(it.name)} (${escapeHtml(it.variantLabel || it.label || "")}) × ${it.qty}`).join("<br>")}
-          </div>
-          ${showUtrForm ? `
-            <form id="lateUtrForm" style="margin-top:0.9rem; padding-top:0.8rem; border-top:1px dashed var(--line-strong); display:flex; gap:0.55rem; flex-wrap:wrap;">
-              <input id="lateUtrInput" type="text" minlength="6" maxlength="35" class="admin-input" style="flex:1; min-width:200px;" placeholder="Enter UPI UTR / Reference No. for verification" required>
-              <button type="submit" class="btn-primary" style="padding:0.45rem 1rem; font-size:0.82rem;">Submit UTR for Verification</button>
-            </form>
-          ` : ""}
-        </div>
-      `;
+        `;
+      }).join("");
 
-      const lateForm = $("lateUtrForm");
-      if (lateForm) {
-        lateForm.addEventListener("submit", async (ev) => {
+      box.querySelectorAll(".late-utr-form").forEach(form => {
+        form.addEventListener("submit", async (ev) => {
           ev.preventDefault();
-          const upiRef = $("lateUtrInput").value.trim();
-          const uRes = await apiRequest("POST", { action: "submit_utr", orderId, phoneLast4, upiRef });
+          const targetId = form.dataset.utrOrder;
+          const upiRef = form.querySelector(".late-utr-input").value.trim();
+          const uRes = await apiRequest("POST", { action: "submit_utr", orderId: targetId, phoneLast4: rawPhone.slice(-4), upiRef });
           if (uRes && uRes.ok) {
             showToast("UTR submitted! Payment is now Pending Verification.");
             $("trackOrderForm").dispatchEvent(new Event("submit"));
@@ -2807,7 +2834,7 @@
             showToast((uRes && uRes.error) || "Could not submit UTR.");
           }
         });
-      }
+      });
     });
 
     $("partyEnquiryForm").addEventListener("submit", (e) => {

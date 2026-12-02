@@ -20,3 +20,12 @@ Production-ready food ordering, UPI payment verification, order tracking, and ki
 3. In **Vercel Storage**, ensure **Upstash Redis** is connected to the project (`UPSTASH_REDIS_REST_URL` & `UPSTASH_REDIS_REST_TOKEN` are injected automatically).
    - All existing v1 Redis records (`suvis:orders`, `suvis:enquiries`, `suvis:menu`, `suvis:settings`) are preserved and normalized non-destructively!
 4. Click **Redeploy** in Vercel.
+
+---
+
+## Optional: Automatic Background WhatsApp Message to Customer
+By default, customers get a 1-tap **"Get Copy on My WhatsApp"** button on their order receipt and Namrata gets a 1-tap **"WhatsApp"** confirmation button in Admin (100% free, zero setup).
+
+If you want **fully automatic background WhatsApp messages** sent to the customer's mobile number immediately on checkout, add these two Meta WhatsApp Cloud API variables in **Vercel → Project Settings → Environment Variables**:
+- `WHATSAPP_TOKEN` — Meta WhatsApp Cloud API permanent access token.
+- `WHATSAPP_PHONE_NUMBER_ID` — Your Meta WhatsApp Business Phone Number ID.

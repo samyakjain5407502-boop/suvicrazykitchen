@@ -296,6 +296,31 @@ function validateAndPriceItems(requestedItems, liveMenu) {
   return { items: verifiedItems, total: computedTotal };
 }
 
+
+async function sendCustomerWhatsAppAuto(order) {
+  const token = process.env.WHATSAPP_TOKEN || "";
+  const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID || "";
+  if (!token || !phoneId || !order || !order.customerPhone) return { sent: false, reason: "not_configured" };
+  const to = "91" + normalizePhone(order.customerPhone);
+  const itemsText = (order.items || []).map(i => `• ${i.name} (${i.variantLabel}) × ${i.qty} = ₹${i.lineTotal}`).join("\n");
+  const msg = `Namaste ${order.customerName}! 🙏\nYour pre-order *#${order.id}* at *Suvi's Crazy Kitchen* (Wakad, Pune) has been received.\n\n${itemsText}\n\n*Total:* ₹${order.total}\n*Order Status:* ${order.orderStatus}\n*Payment:* ${order.paymentStatus}\n${order.pickupDate || order.pickupTime ? `*Preferred Slot:* ${order.pickupDate || ""} ${order.pickupTime || ""}\n` : ""}Track live status anytime using your mobile number:\nhttps://suviscrazykitchenfullstack.vercel.app/#/track-order`;
+  try {
+    const resp = await fetch(`https://graph.facebook.com/v20.0/${phoneId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        to,
+        type: "text",
+        text: { body: msg }
+      })
+    });
+    return { sent: resp.ok, status: resp.status };
+  } catch (err) {
+    return { sent: false, error: err.message };
+  }
+}
+
 function sanitizeText(val, maxLen) {
   return String(val || "").replace(/[<>]/g, "").trim().slice(0, maxLen);
 }
@@ -427,7 +452,8 @@ module.exports = async function handler(req, res) {
         await setJson(cfg, KEYS.orders, orders.slice(0, 1000));
         if (idemKey) await setJson(cfg, `suvis:idem:${idemKey}`, cleanOrder, 86400);
 
-        return res.status(200).json({ ok: true, connected: true, order: cleanOrder });
+        const waNotify = await sendCustomerWhatsAppAuto(cleanOrder);
+        return res.status(200).json({ ok: true, connected: true, order: cleanOrder, whatsappAutoSent: Boolean(waNotify.sent) });
       }
 
       // 2. Customer Submit/Update UTR for Existing Order (Sets Pending Verification, NEVER Verified)
@@ -457,26 +483,34 @@ module.exports = async function handler(req, res) {
         return res.status(200).json({ ok: true, connected: true, orderStatus: ord.orderStatus, paymentStatus: ord.paymentStatus });
       }
 
-      // 3. Secure Customer Order Tracking (Order ID + Phone Last 4)
+      // 3. Secure Customer Order Tracking (10-Digit Mobile No. OR Order ID + Last 4 Digits)
       if (action === "track_order") {
         const rl = await checkRateLimit(cfg, "track", ip, 25, 900);
         if (!rl.allowed) return res.status(429).json({ ok: false, error: "Too many tracking requests. Please wait a few minutes." });
 
         const orderId = sanitizeText(body.orderId, 30).toUpperCase();
-        const phoneLast4 = normalizePhone(body.phoneLast4).slice(-4);
-        if (!orderId || phoneLast4.length !== 4) {
-          return res.status(400).json({ ok: false, error: "Enter both Order ID (e.g., SCK-123456) and last 4 digits of your mobile number." });
-        }
+        const phoneFull = normalizePhone(body.phone || body.customerPhone);
+        const phoneLast4 = normalizePhone(body.phoneLast4 || body.phone).slice(-4);
 
         const orders = await getJson(cfg, KEYS.orders, []);
-        const found = orders.find(o => String(o.id || "").toUpperCase() === orderId && normalizePhone(o.customerPhone).endsWith(phoneLast4));
-        if (!found) return res.status(404).json({ ok: false, error: "No matching order found. Please double-check your Order ID and last 4 mobile digits." });
+        let matches = [];
 
-        const ord = normalizeOrder(found);
-        return res.status(200).json({
-          ok: true,
-          connected: true,
-          tracking: {
+        if (phoneFull.length === 10 && !orderId) {
+          matches = orders.filter(o => normalizePhone(o.customerPhone) === phoneFull).slice(0, 10);
+        } else if (orderId && phoneLast4.length === 4) {
+          const found = orders.find(o => String(o.id || "").toUpperCase() === orderId && normalizePhone(o.customerPhone).endsWith(phoneLast4));
+          if (found) matches = [found];
+        } else {
+          return res.status(400).json({ ok: false, error: "Enter your 10-digit mobile number (or Order ID + mobile number) to track your orders." });
+        }
+
+        if (!matches.length) {
+          return res.status(404).json({ ok: false, error: "No orders found for this mobile number / Order ID. Please double-check and try again." });
+        }
+
+        const toSafe = (raw) => {
+          const ord = normalizeOrder(raw);
+          return {
             id: ord.id,
             time: ord.time,
             customerMasked: maskName(ord.customerName),
@@ -489,7 +523,15 @@ module.exports = async function handler(req, res) {
             total: ord.total,
             isJain: Boolean(ord.isJain),
             items: ord.items
-          }
+          };
+        };
+
+        const trackingList = matches.map(toSafe);
+        return res.status(200).json({
+          ok: true,
+          connected: true,
+          tracking: trackingList[0],
+          orders: trackingList
         });
       }
 
