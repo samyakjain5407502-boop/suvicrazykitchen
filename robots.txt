@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /admin
+
+Sitemap: https://suviscrazykitchenfullstack.vercel.app/sitemap.xml

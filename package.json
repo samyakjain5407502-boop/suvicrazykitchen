@@ -1,0 +1,9 @@
+{
+  "name": "suvis-crazy-kitchen",
+  "version": "3.0.0",
+  "private": true,
+  "description": "Premium Full-Stack Vercel Platform for Suvi's Crazy Kitchen (Wakad, Pune)",
+  "engines": {
+    "node": ">=18"
+  }
+}
