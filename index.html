@@ -1742,24 +1742,33 @@
         <div>
           <a href="#/home" class="breadcrumb-btn" data-route="home">← Back to Home</a>
           <h1>Track Your Pre-Order</h1>
-          <p>Check your live kitchen status and UPI payment verification using your mobile number</p>
+          <p>Check your live kitchen status using your 10-digit mobile number or your private order link</p>
         </div>
       </div>
 
       <div class="track-card">
-        <form id="trackOrderForm" style="display:grid; grid-template-columns:1fr 1fr auto; gap:0.75rem; align-items:end;">
+        <div id="recentOrderBar" style="display:none; margin-bottom:1rem; padding:0.85rem 1rem; background:#FFF8E8; border:1px solid var(--line-strong); border-radius:12px; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+          <div style="font-size:0.84rem; color:var(--maroon); font-weight:700;">Apna sabse recent order 1-tap mein dekhein:</div>
+          <button type="button" id="openRecentOrderBtn" class="btn-primary" style="padding:0.48rem 1rem; font-size:0.82rem;">Mera recent order →</button>
+        </div>
+
+        <div id="privateTrackView" style="display:none; margin-bottom:1.15rem;"></div>
+
+        <form id="trackOrderForm" style="display:grid; grid-template-columns:1fr auto; gap:0.75rem; align-items:end;">
           <div>
             <label for="trackPhoneInput" class="contact-label">Mobile Number *</label>
             <input id="trackPhoneInput" type="tel" maxlength="15" class="admin-input" placeholder="Enter 10-digit mobile number" required>
           </div>
-          <div>
-            <label for="trackOrderIdInput" class="contact-label">Order ID (Optional)</label>
-            <input id="trackOrderIdInput" type="text" class="admin-input" placeholder="Leave blank for all orders">
-          </div>
-          <button type="submit" class="btn-primary" style="height:44px;">Track Orders →</button>
+          <button type="submit" class="btn-primary" style="height:44px;">Check Status →</button>
         </form>
-        <p style="font-size:0.76rem; color:var(--muted); margin:0.55rem 0 0;">Enter your <strong>10-digit mobile number</strong> to view and track all your recent orders. Order ID is optional.</p>
-        <div id="trackResultBox" style="margin-top:1.2rem;"></div>
+        <p style="font-size:0.76rem; color:var(--muted); margin:0.55rem 0 0;">Enter your <strong>10-digit mobile number</strong> to check your current active kitchen status (login, OTP, or order code is not required).</p>
+        <div id="trackResultBox" style="margin-top:1.1rem;"></div>
+
+        <div style="margin-top:1.35rem; padding-top:1rem; border-top:1px dashed var(--line-strong);">
+          <div style="font-size:0.82rem; font-weight:700; color:var(--maroon); margin-bottom:0.45rem;">Need your full order details or payment status?</div>
+          <a id="waRecoverTrackLink" href="https://wa.me/919075312314" target="_blank" rel="noopener" class="btn-secondary" style="width:100%; justify-content:center; text-align:center;">Tracking link kho gaya? Kitchen se WhatsApp par poochhein</a>
+          <p style="font-size:0.74rem; color:var(--muted); margin:0.45rem 0 0;">Kripya usi WhatsApp number se message bhejein jo aapne order place karte waqt diya tha, taaki kitchen aapka order match karke sahi private tracking link usi chat mein share kar sake.</p>
+        </div>
       </div>
     </section>
 
@@ -1878,19 +1887,14 @@
                 <textarea id="custAddrInput" rows="2" placeholder="Flat No., Wing, Society & Landmark (e.g., Pristine Prolife Phase 1, Wakad)" required style="margin-top:0.2rem;"></textarea>
               </label>
               <div class="pickup-row">
-                <label style="font-size:0.76rem; font-weight:700; color:var(--muted);">Preferred Date (Pre-Order)
-                  <input id="pickupDateInput" type="date" style="margin-top:0.2rem;">
+                <label style="font-size:0.76rem; font-weight:700; color:var(--muted);">Preferred Date (Pre-Order) *
+                  <input id="pickupDateInput" type="date" required style="margin-top:0.2rem;">
                 </label>
-                <label style="font-size:0.76rem; font-weight:700; color:var(--muted);">Preferred Time Slot
-                  <select id="pickupTimeInput" style="margin-top:0.2rem; width:100%; padding:0.5rem 0.65rem; border:1px solid var(--line-strong); border-radius:9px; background:#fff; font-family:inherit; font-size:0.84rem;">
-                    <option value="">Anytime / Confirm on WhatsApp</option>
-                    <option value="11:00 AM – 1:00 PM">11:00 AM – 1:00 PM (Lunch)</option>
-                    <option value="1:00 PM – 3:00 PM">1:00 PM – 3:00 PM (Afternoon)</option>
-                    <option value="4:30 PM – 6:30 PM">4:30 PM – 6:30 PM (Evening Snacks)</option>
-                    <option value="6:30 PM – 8:30 PM">6:30 PM – 8:30 PM (Dinner)</option>
-                  </select>
+                <label style="font-size:0.76rem; font-weight:700; color:var(--muted);">Preferred Time Slot (IST) *
+                  <select id="pickupTimeInput" required style="margin-top:0.2rem; width:100%; padding:0.5rem 0.65rem; border:1px solid var(--line-strong); border-radius:9px; background:#fff; font-family:inherit; font-size:0.84rem;"></select>
                 </label>
               </div>
+              <div id="pickupSlotHint" style="font-size:0.72rem; color:var(--muted); margin-top:-0.25rem;">Minimum 4 hours advance notice (Pune/IST). Kitchen closes at 8:00 PM.</div>
               <label style="font-size:0.76rem; font-weight:700; color:var(--muted);">Customisation Note (Optional)
                 <textarea id="customNoteInput" rows="2" placeholder="e.g., Less spicy, extra pav, no garlic..." style="margin-top:0.2rem;"></textarea>
               </label>
@@ -1943,7 +1947,25 @@
 
   <script>
     const STORAGE_KEY = "sck_store_v2";
+    const CART_STORAGE_KEY = "sck_cart_v1";
+    const RECENT_TRACK_KEY = "sck_recent_track_v1";
     const VALID_PAGES = ["home", "menu", "specialty", "party-orders", "contact", "track-order", "admin"];
+
+    const DEFAULT_PICKUP_CONFIG = {
+      timeZone: "Asia/Kolkata",
+      openMins: 10 * 60,
+      closeMins: 20 * 60,
+      openLabel: "10:00 AM",
+      closeLabel: "8:00 PM",
+      hoursLabel: "10:00 AM – 8:00 PM",
+      leadHours: 4,
+      slots: [
+        { id: "11:00-13:00", label: "11:00 AM – 1:00 PM (Lunch)", startMins: 11 * 60, endMins: 13 * 60 },
+        { id: "13:00-15:00", label: "1:00 PM – 3:00 PM (Afternoon)", startMins: 13 * 60, endMins: 15 * 60 },
+        { id: "16:30-18:30", label: "4:30 PM – 6:30 PM (Evening Snacks)", startMins: 16 * 60 + 30, endMins: 18 * 60 + 30 },
+        { id: "18:00-20:00", label: "6:00 PM – 8:00 PM (Dinner)", startMins: 18 * 60, endMins: 20 * 60 }
+      ]
+    };
 
     const DEFAULT_SETTINGS = {
       upiId: "9075312314@upi",
@@ -1953,6 +1975,7 @@
       businessHours: "10:00 AM – 8:00 PM (Pre-Orders Only)",
       holidayNotice: "",
       preOrderLeadHours: 4,
+      pickupConfig: DEFAULT_PICKUP_CONFIG,
       notice: "★ Customisation Available on All Orders • Pristine Prolife Phase 1, Wakad, Pune ★"
     };
 
@@ -2077,21 +2100,59 @@
           const parsed = JSON.parse(raw);
           return {
             settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
-            menu: Array.isArray(parsed.menu) && parsed.menu.length ? parsed.menu : JSON.parse(JSON.stringify(DEFAULT_MENU)),
-            orders: Array.isArray(parsed.orders) ? parsed.orders : [],
-            enquiries: Array.isArray(parsed.enquiries) ? parsed.enquiries : []
+            menu: Array.isArray(parsed.menu) && parsed.menu.length ? parsed.menu : JSON.parse(JSON.stringify(DEFAULT_MENU))
           };
         }
       } catch (_) {}
       return {
         settings: { ...DEFAULT_SETTINGS },
-        menu: JSON.parse(JSON.stringify(DEFAULT_MENU)),
-        orders: [],
-        enquiries: []
+        menu: JSON.parse(JSON.stringify(DEFAULT_MENU))
       };
     }
 
+    function loadCartState() {
+      try {
+        const raw = localStorage.getItem(CART_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          const cleanItems = {};
+          if (parsed && parsed.items && typeof parsed.items === "object") {
+            for (const [k, v] of Object.entries(parsed.items)) {
+              if (v && v.itemId && v.label && Number(v.qty) > 0) {
+                cleanItems[k] = { itemId: String(v.itemId), label: String(v.label), qty: Math.max(1, Math.min(50, Math.floor(Number(v.qty)))) };
+              }
+            }
+          }
+          return {
+            items: cleanItems,
+            isJain: Boolean(parsed && parsed.isJain),
+            note: String((parsed && parsed.note) || "").slice(0, 300),
+            pendingSubmissionKey: String((parsed && parsed.pendingSubmissionKey) || "").slice(0, 80)
+          };
+        }
+      } catch (_) {}
+      return { items: {}, isJain: false, note: "", pendingSubmissionKey: "" };
+    }
+
+    function getRecentTrackingToken() {
+      try {
+        const raw = localStorage.getItem(RECENT_TRACK_KEY);
+        if (!raw) return "";
+        const parsed = JSON.parse(raw);
+        return (parsed && typeof parsed.token === "string" && parsed.token.length >= 16) ? parsed.token : "";
+      } catch (_) { return ""; }
+    }
+
+    function saveRecentTrackingToken(token) {
+      try {
+        if (token && token.length >= 16) {
+          localStorage.setItem(RECENT_TRACK_KEY, JSON.stringify({ token: String(token) }));
+        }
+      } catch (_) {}
+    }
+
     const persisted = loadPersisted();
+    const restoredCart = loadCartState();
 
     const state = {
       currentPage: "home",
@@ -2099,31 +2160,60 @@
       search: "",
       showPrices: true,
       selectedVariant: {},
-      cart: {},
+      cart: restoredCart.items,
+      cartIsJain: restoredCart.isJain,
+      cartNote: restoredCart.note,
       paymentMethod: "upi",
       adminUnlocked: false,
       setupRequired: false,
       cloudConnected: false,
       submittingOrder: false,
-      idempotencyKey: "",
+      idempotencyKey: restoredCart.pendingSubmissionKey,
       orderFilter: "all",
       orderSearch: "",
       adminTab: "orders",
       settings: persisted.settings,
       menu: persisted.menu,
-      orders: persisted.orders,
-      enquiries: persisted.enquiries
+      orders: [],
+      enquiries: []
     };
 
     function savePersisted() {
+      // Never persist customer PII (orders, phone, address, UTR) in localStorage
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify({
           settings: state.settings,
-          menu: state.menu,
-          orders: state.orders,
-          enquiries: state.enquiries
+          menu: state.menu
         }));
       } catch (_) {}
+    }
+
+    function saveCartState() {
+      // Zero-PII cart persistence: only dish ID, portion label, qty, Jain preference, customisation note & submission key
+      try {
+        const slim = {};
+        for (const [k, v] of Object.entries(state.cart || {})) {
+          if (v && v.itemId && v.label && Number(v.qty) > 0) {
+            slim[k] = { itemId: v.itemId, label: v.label, qty: v.qty };
+          }
+        }
+        localStorage.setItem(CART_STORAGE_KEY, JSON.stringify({
+          items: slim,
+          isJain: Boolean(state.cartIsJain),
+          note: String(state.cartNote || "").slice(0, 300),
+          pendingSubmissionKey: String(state.idempotencyKey || "")
+        }));
+      } catch (_) {}
+    }
+
+    function clearCartState() {
+      state.cart = {};
+      state.cartIsJain = false;
+      state.cartNote = "";
+      state.idempotencyKey = "";
+      if ($("jainOrderCheckbox")) $("jainOrderCheckbox").checked = false;
+      if ($("customNoteInput")) $("customNoteInput").value = "";
+      try { localStorage.removeItem(CART_STORAGE_KEY); } catch (_) {}
     }
 
     async function apiRequest(method, payload, query = "") {
@@ -2196,12 +2286,94 @@
           hb.style.display = "none";
         }
       }
-      if ($("policyHours")) $("policyHours").textContent = state.settings.businessHours || DEFAULT_SETTINGS.businessHours;
-      if ($("policyLeadHours")) $("policyLeadHours").textContent = state.settings.preOrderLeadHours || 4;
+      const pCfg = getPickupConfig();
+      if ($("policyHours")) $("policyHours").textContent = pCfg.hoursLabel || "10:00 AM – 8:00 PM";
+      if ($("policyLeadHours")) $("policyLeadHours").textContent = pCfg.leadHours || 4;
+      refreshPickupSlotOptions();
+      updateRecentOrderButtons();
+    }
+
+    function getPickupConfig() {
+      const cfg = (state.settings && state.settings.pickupConfig) || DEFAULT_PICKUP_CONFIG;
+      const leadHours = Number((state.settings && state.settings.preOrderLeadHours) || cfg.leadHours || 4);
+      return { ...DEFAULT_PICKUP_CONFIG, ...cfg, leadHours };
+    }
+
+    function getIstNowParts(nowDate) {
+      const d = nowDate instanceof Date ? nowDate : new Date();
+      const fmt = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", hour12: false
+      });
+      const parts = {};
+      for (const p of fmt.formatToParts(d)) parts[p.type] = p.value;
+      const h = Number(parts.hour) % 24;
+      const m = Number(parts.minute);
+      return {
+        dateStr: `${parts.year}-${parts.month}-${parts.day}`,
+        mins: h * 60 + m,
+        istEpochMs: Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), h, m, 0)
+      };
+    }
+
+    function addDaysToDateStr(dateStr, days) {
+      const [y, mo, da] = dateStr.split("-").map(Number);
+      const dt = new Date(Date.UTC(y, mo - 1, da + days));
+      return dt.toISOString().slice(0, 10);
+    }
+
+    function getValidSlotsForDate(dateStr, nowDate) {
+      const cfg = getPickupConfig();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ""))) return [];
+      const [y, mo, da] = dateStr.split("-").map(Number);
+      const nowIst = getIstNowParts(nowDate);
+      const minStartMs = nowIst.istEpochMs + cfg.leadHours * 60 * 60 * 1000;
+      return (cfg.slots || []).filter(slot => {
+        if (slot.endMins > cfg.closeMins) return false;
+        const slotStartMs = Date.UTC(y, mo - 1, da, Math.floor(slot.startMins / 60), slot.startMins % 60, 0);
+        return slotStartMs >= minStartMs;
+      });
+    }
+
+    function getNextAvailablePickupDate(nowDate) {
+      const todayStr = getIstNowParts(nowDate).dateStr;
+      if (getValidSlotsForDate(todayStr, nowDate).length > 0) return { dateStr: todayStr, isToday: true };
+      return { dateStr: addDaysToDateStr(todayStr, 1), isToday: false };
+    }
+
+    function refreshPickupSlotOptions(nowDate) {
       const dateIn = $("pickupDateInput");
-      if (dateIn && !dateIn.min) {
-        dateIn.min = new Date().toISOString().split("T")[0];
+      const timeSel = $("pickupTimeInput");
+      const hint = $("pickupSlotHint");
+      if (!dateIn || !timeSel) return;
+      const cfg = getPickupConfig();
+      const nextAvail = getNextAvailablePickupDate(nowDate);
+      dateIn.min = nextAvail.dateStr;
+      dateIn.max = addDaysToDateStr(getIstNowParts(nowDate).dateStr, 30);
+      if (!dateIn.value || dateIn.value < nextAvail.dateStr) {
+        dateIn.value = nextAvail.dateStr;
       }
+      const validSlots = getValidSlotsForDate(dateIn.value, nowDate);
+      const prevVal = timeSel.value;
+      if (!validSlots.length) {
+        const nextDay = addDaysToDateStr(dateIn.value, 1);
+        dateIn.value = nextDay;
+        return refreshPickupSlotOptions(nowDate);
+      }
+      timeSel.innerHTML = validSlots.map(s => `<option value="${escapeHtml(s.label)}">${escapeHtml(s.label)}</option>`).join("");
+      if (validSlots.some(s => s.label === prevVal)) timeSel.value = prevVal;
+      if (hint) {
+        hint.textContent = nextAvail.isToday
+          ? `Minimum ${cfg.leadHours} hours advance notice (Pune/IST). Kitchen closes at ${cfg.closeLabel}.`
+          : `No slots remain today with ${cfg.leadHours}-hour notice (IST) — showing next available date (${nextAvail.dateStr}). Closes at ${cfg.closeLabel}.`;
+      }
+    }
+
+    function updateRecentOrderButtons() {
+      const tok = getRecentTrackingToken();
+      const bar = $("recentOrderBar");
+      if (bar) bar.style.display = tok ? "flex" : "none";
     }
 
     async function hydrateFromCloud() {
@@ -2252,14 +2424,21 @@
         link.classList.toggle("active", link.dataset.route === target);
       });
 
-      if (window.location.hash !== `#/${target}`) {
-        try { history.replaceState(null, "", `#/${target}`); } catch (_) {}
+      const desiredHash = (target === "track-order" && opts.trackToken)
+        ? `#/track-order?t=${encodeURIComponent(opts.trackToken)}`
+        : `#/${target}`;
+      if (window.location.hash !== desiredHash) {
+        try { history.replaceState(null, "", desiredHash); } catch (_) {}
       }
       const metaRobots = $("metaRobots");
       if (metaRobots) metaRobots.setAttribute("content", page === "admin" ? "noindex, nofollow" : "index, follow");
       document.querySelectorAll(".nav-link").forEach(a => a.setAttribute("aria-current", a.dataset.route === page ? "page" : "false"));
       window.scrollTo({ top: 0, behavior: "instant" });
       renderAll();
+      if (target === "track-order") {
+        updateRecentOrderButtons();
+        if (opts.trackToken) loadPrivateTracking(opts.trackToken);
+      }
     }
 
     function getVariantIdx(itemId) { return state.selectedVariant[itemId] || 0; }
@@ -2279,7 +2458,9 @@
       const key = cartKey(item.id, variant.label);
       const minQty = item.moq || 1;
       if (state.cart[key]) state.cart[key].qty += 1;
-      else state.cart[key] = { itemId: item.id, name: item.name, label: variant.label, price: variant.price, qty: minQty, moq: minQty };
+      else state.cart[key] = { itemId: item.id, label: variant.label, qty: minQty };
+      state.idempotencyKey = "";
+      saveCartState();
       renderAll();
       showToast(`Added ${item.name} (${variant.label})`);
     }
@@ -2287,16 +2468,31 @@
     function updateQty(key, delta) {
       const entry = state.cart[key];
       if (!entry) return;
+      const item = findItemById(entry.itemId);
+      const minQty = (item && item.moq) || 1;
       const next = entry.qty + delta;
-      if (next < (entry.moq || 1)) delete state.cart[key];
+      if (next < minQty) delete state.cart[key];
       else entry.qty = next;
+      state.idempotencyKey = "";
+      saveCartState();
       renderAll();
     }
 
     function getCartTotals() {
-      const entries = Object.values(state.cart);
+      const entries = [];
       let count = 0, total = 0;
-      for (const e of entries) { count += e.qty; total += e.qty * e.price; }
+      for (const raw of Object.values(state.cart || {})) {
+        if (!raw || !raw.itemId || Number(raw.qty) <= 0) continue;
+        const item = findItemById(raw.itemId);
+        if (!item || item.available === false) continue;
+        const variant = (item.variants || []).find(v => v.label === raw.label) || (item.variants && item.variants[0]);
+        if (!variant) continue;
+        const qty = Math.max(item.moq || 1, Math.floor(Number(raw.qty)));
+        const price = Number(variant.price) || 0;
+        entries.push({ itemId: item.id, name: item.name, label: variant.label, price, qty, moq: item.moq || 1 });
+        count += qty;
+        total += qty * price;
+      }
       return { entries, count, total };
     }
 
@@ -2638,7 +2834,7 @@
               </label>
               <div style="display:flex; gap:0.4rem; flex-wrap:wrap; justify-content:flex-end;">
                 ${o.paymentStatus !== "Verified" && o.paymentMethod === "upi" ? `<button type="button" class="btn-sm on" data-verify-pay="${escapeHtml(o.id)}">✓ Verify UPI</button>` : ""}
-                <a class="btn-sm" style="text-decoration:none;" target="_blank" rel="noopener" href="https://wa.me/91${String(o.customerPhone || "").replace(/\D/g, "").slice(-10)}?text=${encodeURIComponent(`Namaste ${o.customerName}! 🙏 Update for your *Suvi's Crazy Kitchen* Order *#${o.id}*:\n${(o.items || []).map(it => `• ${it.name} × ${it.qty}`).join("\n")}\n• Total: ₹${o.total}\n• Order Status: *${o.orderStatus}*\n• Payment Status: *${o.paymentStatus}*\nTrack anytime with your mobile no.: ${window.location.origin}/#/track-order`)}">WhatsApp</a>
+                <a class="btn-sm" style="text-decoration:none;" target="_blank" rel="noopener" href="https://wa.me/91${String(o.customerPhone || "").replace(/\D/g, "").slice(-10)}?text=${encodeURIComponent(`Namaste ${o.customerName}! 🙏 Update for your *Suvi's Crazy Kitchen* Order *#${o.id}*:\n• Order Status: *${o.orderStatus}*\n• Payment Status: *${o.paymentStatus}*\n• Private Tracking Link: ${window.location.origin}/#/track-order${o.trackingToken ? `?t=${encodeURIComponent(o.trackingToken)}` : ""}`)}">Share Tracking Link</a>
                 <button type="button" class="btn-sm off" data-del-order="${escapeHtml(o.id)}">Delete</button>
               </div>
             </div>
@@ -2871,9 +3067,53 @@
       }
     });
 
+    function parseRouteHash(rawHash) {
+      const cleaned = String(rawHash || "").replace(/^#\/?/, "");
+      const [pathPart, queryPart] = cleaned.split("?");
+      const params = new URLSearchParams(queryPart || "");
+      return { page: VALID_PAGES.includes(pathPart) ? pathPart : "home", trackToken: params.get("t") || "" };
+    }
+
     window.addEventListener("hashchange", () => {
-      const raw = (window.location.hash || "").replace(/^#\/?/, "");
-      if (VALID_PAGES.includes(raw) && raw !== state.currentPage) navigateTo(raw);
+      const parsed = parseRouteHash(window.location.hash);
+      navigateTo(parsed.page, { trackToken: parsed.trackToken });
+    });
+
+    function syncRestoredCartControls() {
+      if ($("jainOrderCheckbox")) $("jainOrderCheckbox").checked = Boolean(state.cartIsJain);
+      if ($("customNoteInput")) $("customNoteInput").value = state.cartNote || "";
+    }
+
+    if ($("jainOrderCheckbox")) {
+      $("jainOrderCheckbox").addEventListener("change", (e) => {
+        state.cartIsJain = Boolean(e.target.checked);
+        state.idempotencyKey = "";
+        saveCartState();
+      });
+    }
+    if ($("customNoteInput")) {
+      $("customNoteInput").addEventListener("input", (e) => {
+        state.cartNote = String(e.target.value || "").slice(0, 300);
+        state.idempotencyKey = "";
+        saveCartState();
+      });
+    }
+    if ($("pickupDateInput")) {
+      $("pickupDateInput").addEventListener("change", () => refreshPickupSlotOptions());
+    }
+    window.addEventListener("pagehide", saveCartState);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveCartState(); });
+    window.addEventListener("pageshow", () => {
+      const fresh = loadCartState();
+      state.cart = fresh.items;
+      state.cartIsJain = fresh.isJain;
+      state.cartNote = fresh.note;
+      state.idempotencyKey = fresh.pendingSubmissionKey;
+      syncRestoredCartControls();
+      refreshPickupSlotOptions();
+      renderCartUI();
+      renderMenu();
+      updateRecentOrderButtons();
     });
 
     $("categoryTabs").addEventListener("click", (e) => {
@@ -2953,15 +3193,26 @@
         return;
       }
 
-      if (!state.idempotencyKey) state.idempotencyKey = genIdempotencyKey();
+      const pickupDate = $("pickupDateInput") ? $("pickupDateInput").value : "";
+      const pickupTime = $("pickupTimeInput") ? $("pickupTimeInput").value : "";
+      const validSlots = getValidSlotsForDate(pickupDate);
+      if (!pickupDate || !pickupTime || !validSlots.some(s => s.label === pickupTime)) {
+        refreshPickupSlotOptions();
+        showToast("Please select a valid pickup slot (minimum 4 hours advance notice, before 8:00 PM IST).");
+        return;
+      }
+
+      if (!state.idempotencyKey) {
+        state.idempotencyKey = genIdempotencyKey();
+        saveCartState();
+      }
       const btn = $("placeDirectOrderBtn");
       state.submittingOrder = true;
       btn.disabled = true;
       btn.textContent = "Submitting Order…";
 
       const upiRef = $("upiRefInput").value.trim();
-      const pickupDate = $("pickupDateInput") ? $("pickupDateInput").value : "";
-      const pickupTime = $("pickupTimeInput") ? $("pickupTimeInput").value : "";
+      const payMethod = state.paymentMethod === "later" ? "cod" : "upi";
       const clientItems = entries.map(e => ({
         itemId: e.itemId,
         name: e.name,
@@ -2972,8 +3223,6 @@
       }));
 
       let finalOrder = {
-        id: "SCK-" + Math.floor(100000 + Math.random() * 900000),
-        time: new Date().toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }),
         customerName: name,
         customerPhone: phone.replace(/\D/g, "").slice(-10),
         address: addr,
@@ -2981,13 +3230,9 @@
         pickupTime,
         note: $("customNoteInput").value.trim(),
         isJain: $("jainOrderCheckbox").checked,
-        paymentMethod: state.paymentMethod,
+        paymentMethod: payMethod,
         upiRef,
-        paymentStatus: state.paymentMethod === "cod" ? "Pay on Confirmation" : (upiRef ? "Pending Verification" : "Awaiting Payment"),
-        orderStatus: "Pending",
-        status: "Pending",
-        items: clientItems,
-        total
+        items: clientItems
       };
 
       const apiRes = await apiRequest("POST", {
@@ -3000,46 +3245,43 @@
       btn.disabled = false;
       btn.textContent = "Place Order →";
 
-      if (apiRes && apiRes.connected) {
-        state.cloudConnected = true;
-        if (!apiRes.ok) {
-          showToast(apiRes.error || "Could not place order. Please check details.");
-          return;
-        }
-        if (apiRes.order) finalOrder = apiRes.order;
+      // Clear cart ONLY after backend confirms the order is saved! Keep cart intact on failure or network error.
+      if (!apiRes || !apiRes.connected || !apiRes.ok || !apiRes.order) {
+        showToast((apiRes && apiRes.error) || "Could not submit order right now. Your cart has been saved — please try again.");
+        return;
       }
 
-      state.orders.unshift(finalOrder);
-      state.cart = {};
-      state.idempotencyKey = "";
-      savePersisted();
-      renderAll();
+      state.cloudConnected = true;
+      finalOrder = apiRes.order;
+      if (finalOrder.trackingToken) saveRecentTrackingToken(finalOrder.trackingToken);
 
-      const custPhone10 = String(finalOrder.customerPhone || "").replace(/\D/g, "").slice(-10);
-      const autoSentNote = (apiRes && apiRes.whatsappAutoSent)
-        ? `<div class="pay-badge pay-verified" style="margin-bottom:0.7rem;">✓ Order confirmation sent to your WhatsApp (+91 ${escapeHtml(custPhone10)})</div>`
-        : `<div class="pay-badge pay-cod" style="margin-bottom:0.7rem;">✓ Order confirmed for +91 ${escapeHtml(custPhone10)}</div>`;
+      clearCartState();
+      renderAll();
+      updateRecentOrderButtons();
+
+      const payLabel = finalOrder.paymentStatus === "Verified"
+        ? "Payment verified"
+        : (finalOrder.paymentStatus === "Pending Verification" ? "Pending verification" : finalOrder.paymentStatus);
 
       $("checkoutMainView").style.display = "none";
       $("drawerFootBar").style.display = "none";
       $("orderReceiptView").style.display = "block";
       $("orderReceiptView").innerHTML = `
         <div class="receipt-box">
-          <h4>✓ Your Order is Successful!</h4>
-          <p style="font-size:0.8rem; font-weight:700; color:var(--maroon); margin:0 0 0.55rem;">Order ID: #${escapeHtml(finalOrder.id)}</p>
-          ${autoSentNote}
-          <p style="font-size:0.85rem; color:var(--text); margin:0 0 0.55rem;">
-            Thank you, <strong>${escapeHtml(finalOrder.customerName)}</strong>! Your order has been received with a verified total of <strong>₹${finalOrder.total}</strong>.
+          <h4>✓ Order received</h4>
+          <p style="font-size:0.84rem; font-weight:700; color:var(--maroon); margin:0 0 0.55rem;">Order Reference: #${escapeHtml(finalOrder.id)}</p>
+          <p style="font-size:0.85rem; color:var(--text); margin:0 0 0.6rem;">
+            Thank you, <strong>${escapeHtml(finalOrder.customerName)}</strong>! Verified total: <strong>₹${finalOrder.total}</strong>.
           </p>
           <div style="display:flex; gap:0.45rem; flex-wrap:wrap; margin-bottom:0.75rem;">
-            <span class="status-badge st-Pending">Order: ${escapeHtml(finalOrder.orderStatus)}</span>
-            ${paymentBadgeHtml(finalOrder.paymentStatus)}
+            <span class="status-badge st-Pending">Order: Order received</span>
+            ${paymentBadgeHtml(payLabel)}
           </div>
-          <p style="font-size:0.78rem; color:var(--muted); margin:0 0 0.85rem;">
-            You can track your live order status anytime using your 10-digit mobile number (<strong>${escapeHtml(custPhone10)}</strong>).
+          <p style="font-size:0.77rem; color:var(--muted); margin:0 0 0.85rem;">
+            Order confirmation and payment verification are separate. ${finalOrder.paymentStatus === "Pending Verification" ? "Your UPI UTR is currently pending verification by our kitchen." : "Our kitchen will verify payment directly before marking it Payment verified."}
           </p>
           <div style="display:flex; flex-direction:column; gap:0.55rem;">
-            <button type="button" id="receiptTrackBtn" class="btn-primary" style="width:100%;">Track My Orders →</button>
+            <button type="button" id="receiptTrackBtn" class="btn-primary" style="width:100%;">Track my order →</button>
             <button type="button" id="receiptDoneBtn" class="btn-sm" style="border:none; background:transparent; text-decoration:underline;">Continue Browsing</button>
           </div>
         </div>
@@ -3047,15 +3289,10 @@
       $("receiptDoneBtn").addEventListener("click", closeDrawer);
       $("receiptTrackBtn").addEventListener("click", () => {
         closeDrawer();
-        navigateTo("track-order");
-        $("trackPhoneInput").value = custPhone10;
-        $("trackOrderIdInput").value = "";
-        $("trackOrderForm").dispatchEvent(new Event("submit"));
+        navigateTo("track-order", { trackToken: finalOrder.trackingToken || "" });
       });
-      showToast(`Order #${finalOrder.id} confirmed!`);
+      showToast(`Order #${finalOrder.id} received!`);
     });
-
-    // Direct automatic WhatsApp confirmation handled server-side on order placement.
 
     $("copyOrderBtn").addEventListener("click", () => {
       const msg = buildWhatsAppOrderText();
@@ -3063,106 +3300,130 @@
       copyText(msg, "Order copied to clipboard!");
     });
 
-    // Keyboard accessibility: Escape closes checkout drawer
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && $("cartBackdrop").classList.contains("open")) closeDrawer();
     });
 
-    // Customer Order Tracking (Mobile Number Only OR Order ID + Mobile) & Late UTR Submission
-    $("trackOrderForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const rawPhone = $("trackPhoneInput").value.replace(/\D/g, "");
-      const phone10 = rawPhone.slice(-10);
-      const orderId = $("trackOrderIdInput").value.trim().toUpperCase();
-      const box = $("trackResultBox");
+    if ($("openRecentOrderBtn")) {
+      $("openRecentOrderBtn").addEventListener("click", () => {
+        const tok = getRecentTrackingToken();
+        if (tok) navigateTo("track-order", { trackToken: tok });
+      });
+    }
 
-      if (phone10.length !== 10 && !(orderId && rawPhone.length >= 4)) {
-        box.innerHTML = `<div class="empty-state" style="color:#9E1C1C;">Please enter a valid 10-digit mobile number.</div>`;
+    if ($("waRecoverTrackLink")) {
+      const waPhone = (state.settings && state.settings.whatsappPhone) || "919075312314";
+      const recoverMsg = "Namaste Namrata ji, mere Suvi's Crazy Kitchen order ka private tracking link kho gaya hai. Kripya mere is mobile number se match karke mera tracking link share kar dijiye.";
+      $("waRecoverTrackLink").href = `https://wa.me/${waPhone}?text=${encodeURIComponent(recoverMsg)}`;
+    }
+
+    async function loadPrivateTracking(token) {
+      const view = $("privateTrackView");
+      if (!view) return;
+      if (!token || token.length < 16) { view.style.display = "none"; return; }
+      view.style.display = "block";
+      view.innerHTML = `<div style="font-size:0.85rem; color:var(--muted);">Loading your private order status…</div>`;
+
+      const res = await apiRequest("POST", { action: "track_private", token });
+      if (!res || !res.connected || !res.ok || !res.tracking) {
+        view.innerHTML = `<div class="empty-state" style="color:#9E1C1C;">${escapeHtml((res && res.error) || "Could not load this private tracking link.")}</div>`;
         return;
       }
 
-      box.innerHTML = `<div style="font-size:0.85rem; color:var(--muted);">Checking live kitchen status…</div>`;
-
-      let list = [];
-      const payload = orderId
-        ? { action: "track_order", orderId, phone: phone10, phoneLast4: rawPhone.slice(-4) }
-        : { action: "track_order", phone: phone10 };
-
-      const res = await apiRequest("POST", payload);
-      if (res && res.connected) {
-        if (!res.ok) {
-          box.innerHTML = `<div class="empty-state" style="color:#9E1C1C;">${escapeHtml(res.error || "No orders found.")}</div>`;
-          return;
-        }
-        list = Array.isArray(res.orders) && res.orders.length ? res.orders : (res.tracking ? [res.tracking] : []);
-      } else {
-        const matches = state.orders.filter(o => {
-          const p = String(o.customerPhone || "").replace(/\D/g, "").slice(-10);
-          if (orderId) return String(o.id || "").toUpperCase() === orderId && p.endsWith(rawPhone.slice(-4));
-          return p === phone10;
-        }).slice(0, 10);
-        if (!matches.length) {
-          box.innerHTML = `<div class="empty-state" style="color:#9E1C1C;">No orders found for this mobile number. Please double-check and try again.</div>`;
-          return;
-        }
-        list = matches.map(local => ({
-          id: local.id, time: local.time, customerMasked: local.customerName,
-          pickupDate: local.pickupDate, pickupTime: local.pickupTime,
-          orderStatus: local.orderStatus || local.status || "Pending",
-          paymentMethod: local.paymentMethod,
-          paymentStatus: local.paymentStatus || "Awaiting Payment",
-          hasUpiRef: Boolean(local.upiRef), total: local.total, isJain: local.isJain, items: local.items
-        }));
-      }
-
+      const tr = res.tracking;
       const steps = ["Pending", "Confirmed", "Preparing", "Ready for Pickup", "Completed"];
-      box.innerHTML = `<div style="font-size:0.8rem; font-weight:700; color:var(--maroon); margin-bottom:0.7rem;">Found ${list.length} order${list.length > 1 ? "s" : ""} for mobile ending in ****${escapeHtml(rawPhone.slice(-4))}</div>` + list.map((tr) => {
-        const curIdx = steps.indexOf(tr.orderStatus);
-        const timelineHtml = tr.orderStatus === "Cancelled"
-          ? `<div class="pay-badge pay-failed" style="margin:0.8rem 0;">Order Cancelled</div>`
-          : `<div class="track-timeline">${steps.map((st, idx) => `<div class="track-step ${idx < curIdx ? "done" : (idx === curIdx ? "current" : "")}">${idx < curIdx ? "✓ " : ""}${st}</div>`).join("")}</div>`;
-        const showUtrForm = tr.paymentMethod === "upi" && tr.paymentStatus !== "Verified" && tr.orderStatus !== "Cancelled";
-        return `
-          <div style="background:#FFFBF3; border:1px solid var(--line-strong); border-radius:14px; padding:1.1rem; margin-bottom:0.9rem;">
-            <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:0.5rem;">
-              <div>
-                <strong style="font-family:var(--serif); font-size:1.2rem; color:var(--maroon);">Order #${escapeHtml(tr.id)}</strong>
-                <div style="font-size:0.78rem; color:var(--muted);">Placed: ${escapeHtml(tr.time)} &bull; Customer: ${escapeHtml(tr.customerMasked)}</div>
-              </div>
-              <div style="text-align:right;">
-                <div style="font-size:1.18rem; font-weight:800; color:var(--maroon);">₹${tr.total}</div>
-                ${paymentBadgeHtml(tr.paymentStatus)}
-              </div>
-            </div>
-            ${timelineHtml}
-            ${(tr.pickupDate || tr.pickupTime) ? `<div style="font-size:0.82rem; font-weight:700; color:var(--maroon); margin-bottom:0.45rem;">Preferred Slot: ${escapeHtml(tr.pickupDate || "TBD")} ${escapeHtml(tr.pickupTime || "")}</div>` : ""}
-            <div style="font-size:0.83rem; color:var(--text);">
-              ${(tr.items || []).map(it => `• ${escapeHtml(it.name)} (${escapeHtml(it.variantLabel || it.label || "")}) × ${it.qty}`).join("<br>")}
-            </div>
-            ${showUtrForm ? `
-              <form class="late-utr-form" data-utr-order="${escapeHtml(tr.id)}" style="margin-top:0.9rem; padding-top:0.8rem; border-top:1px dashed var(--line-strong); display:flex; gap:0.55rem; flex-wrap:wrap;">
-                <input type="text" minlength="6" maxlength="35" class="admin-input late-utr-input" style="flex:1; min-width:200px;" placeholder="Enter UPI UTR / Reference No. for verification" required>
-                <button type="submit" class="btn-primary" style="padding:0.45rem 1rem; font-size:0.82rem;">Submit UTR</button>
-              </form>
-            ` : ""}
-          </div>
-        `;
-      }).join("");
+      const curIdx = steps.indexOf(tr.orderStatus);
+      const timelineHtml = tr.orderStatus === "Cancelled"
+        ? `<div class="pay-badge pay-failed" style="margin:0.8rem 0;">Order Cancelled</div>`
+        : `<div class="track-timeline">${steps.map((st, idx) => `<div class="track-step ${idx < curIdx ? "done" : (idx === curIdx ? "current" : "")}">${idx < curIdx ? "✓ " : ""}${st}</div>`).join("")}</div>`;
+      const payLabel = tr.paymentStatus === "Verified"
+        ? "Payment verified"
+        : (tr.paymentStatus === "Pending Verification" ? "Pending verification" : tr.paymentStatus);
+      const showUtrForm = tr.paymentMethod === "upi" && tr.paymentStatus !== "Verified" && tr.orderStatus !== "Cancelled";
 
-      box.querySelectorAll(".late-utr-form").forEach(form => {
-        form.addEventListener("submit", async (ev) => {
+      view.innerHTML = `
+        <div style="background:#FFFBF3; border:1.5px solid var(--line-strong); border-radius:14px; padding:1.15rem;">
+          <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:0.5rem;">
+            <div>
+              <div style="font-size:0.7rem; text-transform:uppercase; letter-spacing:0.08em; color:var(--gold); font-weight:800;">Private Order View</div>
+              <strong style="font-family:var(--serif); font-size:1.25rem; color:var(--maroon);">Order #${escapeHtml(tr.id)}</strong>
+              <div style="font-size:0.78rem; color:var(--muted);">Placed: ${escapeHtml(tr.time)}</div>
+            </div>
+            <div style="text-align:right;">
+              <div style="font-size:1.18rem; font-weight:800; color:var(--maroon);">₹${tr.total}</div>
+              ${paymentBadgeHtml(payLabel)}
+            </div>
+          </div>
+          <div style="margin-top:0.55rem; font-size:0.84rem; font-weight:700; color:var(--maroon);">Status: ${escapeHtml(tr.statusLabel || tr.orderStatus)}</div>
+          ${timelineHtml}
+          ${(tr.pickupDate || tr.pickupTime) ? `<div style="font-size:0.82rem; font-weight:700; color:var(--maroon); margin-bottom:0.45rem;">Pickup Slot: ${escapeHtml(tr.pickupDate || "")} ${escapeHtml(tr.pickupTime || "")}</div>` : ""}
+          ${tr.isJain ? `<div style="font-size:0.78rem; font-weight:700; color:#1E562A; margin-bottom:0.35rem;">✓ Jain Preparation Requested (No Onion / No Garlic)</div>` : ""}
+          ${tr.note ? `<div style="font-size:0.78rem; color:#8A5200; margin-bottom:0.45rem;"><strong>Customisation Note:</strong> ${escapeHtml(tr.note)}</div>` : ""}
+          <div style="font-size:0.83rem; color:var(--text);">
+            ${(tr.items || []).map(it => `• ${escapeHtml(it.name)} (${escapeHtml(it.variantLabel || it.label || "")}) × ${it.qty}`).join("<br>")}
+          </div>
+          ${showUtrForm ? `
+            <form id="privateUtrForm" style="margin-top:0.9rem; padding-top:0.8rem; border-top:1px dashed var(--line-strong); display:flex; gap:0.55rem; flex-wrap:wrap;">
+              <input id="privateUtrInput" type="text" minlength="6" maxlength="35" class="admin-input" style="flex:1; min-width:200px;" placeholder="Enter UPI UTR / Reference No. for verification" required>
+              <button type="submit" class="btn-primary" style="padding:0.45rem 1rem; font-size:0.82rem;">Submit UTR</button>
+            </form>
+          ` : ""}
+        </div>
+      `;
+
+      if ($("privateUtrForm")) {
+        $("privateUtrForm").addEventListener("submit", async (ev) => {
           ev.preventDefault();
-          const targetId = form.dataset.utrOrder;
-          const upiRef = form.querySelector(".late-utr-input").value.trim();
-          const uRes = await apiRequest("POST", { action: "submit_utr", orderId: targetId, phoneLast4: rawPhone.slice(-4), upiRef });
+          const upiRef = $("privateUtrInput").value.trim();
+          const uRes = await apiRequest("POST", { action: "submit_utr", token, upiRef });
           if (uRes && uRes.ok) {
-            showToast("UTR submitted! Payment is now Pending Verification.");
-            $("trackOrderForm").dispatchEvent(new Event("submit"));
+            showToast("UTR submitted! Payment is now Pending verification.");
+            loadPrivateTracking(token);
           } else {
             showToast((uRes && uRes.error) || "Could not submit UTR.");
           }
         });
-      });
+      }
+    }
+
+    // Public Mobile-Only Basic Tracking (Privacy-Hardened: Active Kitchen Status ONLY — zero PII/history/edit/cancel)
+    $("trackOrderForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const phone10 = $("trackPhoneInput").value.replace(/\D/g, "").slice(-10);
+      const box = $("trackResultBox");
+      if (phone10.length !== 10) {
+        box.innerHTML = `<div class="empty-state" style="color:#9E1C1C;">Please enter a valid 10-digit mobile number.</div>`;
+        return;
+      }
+
+      box.innerHTML = `<div style="font-size:0.85rem; color:var(--muted);">Checking active kitchen status…</div>`;
+      const res = await apiRequest("POST", { action: "track_order", phone: phone10 });
+      if (!res || !res.connected) {
+        box.innerHTML = `<div class="empty-state" style="color:#9E1C1C;">Could not check status right now. Please try again.</div>`;
+        return;
+      }
+      if (!res.ok) {
+        box.innerHTML = `<div class="empty-state" style="color:#9E1C1C;">${escapeHtml(res.error || "Could not check status.")}</div>`;
+        return;
+      }
+      if (!res.found || !res.status) {
+        box.innerHTML = `<div class="empty-state">${escapeHtml(res.message || "Is number par koi active order nahi mila.")}</div>`;
+        return;
+      }
+
+      const st = res.status;
+      const steps = ["Pending", "Confirmed", "Preparing", "Ready for Pickup"];
+      const curIdx = steps.indexOf(st.orderStatus);
+      box.innerHTML = `
+        <div style="background:#FFFBF3; border:1px solid var(--line-strong); border-radius:14px; padding:1.1rem;">
+          <div style="font-size:0.74rem; text-transform:uppercase; letter-spacing:0.07em; color:var(--muted); font-weight:700;">Active Order Kitchen Status</div>
+          <div style="font-family:var(--serif); font-size:1.3rem; font-weight:700; color:var(--maroon); margin:0.25rem 0 0.65rem;">${escapeHtml(st.statusLabel || st.orderStatus)}</div>
+          <div class="track-timeline" style="grid-template-columns:repeat(4,1fr);">
+            ${steps.map((s, idx) => `<div class="track-step ${idx < curIdx ? "done" : (idx === curIdx ? "current" : "")}">${idx < curIdx ? "✓ " : ""}${s}</div>`).join("")}
+          </div>
+          <div style="font-size:0.74rem; color:var(--muted); margin-top:0.5rem;">For full order items or payment details, open your private tracking link or tap <strong>Mera recent order</strong> on the phone you ordered from.</div>
+        </div>
+      `;
     });
 
     $("partyEnquiryForm").addEventListener("submit", (e) => {
@@ -3468,9 +3729,11 @@
       }
     });
 
+    syncRestoredCartControls();
+    applyBusinessSettingsUi();
     hydrateFromCloud();
-    const initialHash = (window.location.hash || "").replace(/^#\/?/, "");
-    navigateTo(VALID_PAGES.includes(initialHash) ? initialHash : "home");
+    const initialRoute = parseRouteHash(window.location.hash);
+    navigateTo(initialRoute.page, { trackToken: initialRoute.trackToken });
   
     // Mobile Hamburger Menu Drawer
     (function initMobileMenu() {

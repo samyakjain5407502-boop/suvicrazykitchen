@@ -10,7 +10,7 @@
 // - Non-destructive schema normalization preserving all existing v1 Redis records
 
 const crypto = require("crypto");
-const { DEFAULT_SETTINGS, DEFAULT_MENU } = require("./catalog");
+const { PICKUP_CONFIG, DEFAULT_SETTINGS, DEFAULT_MENU } = require("./catalog");
 
 const KEYS = {
   orders: "suvis:orders",
@@ -212,6 +212,10 @@ function clearSessionCookie(req, res) {
 function sanitizePublicSettings(settings) {
   const merged = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   delete merged.adminPin;
+  const lead = Number(merged.preOrderLeadHours) || PICKUP_CONFIG.leadHours;
+  merged.preOrderLeadHours = lead;
+  merged.pickupConfig = { ...PICKUP_CONFIG, leadHours: lead };
+  if (!merged.businessHours) merged.businessHours = `${PICKUP_CONFIG.hoursLabel} (Pre-Orders Only)`;
   return merged;
 }
 
@@ -233,7 +237,8 @@ function normalizeOrder(o) {
     paymentStatus,
     pickupDate: o.pickupDate || "",
     pickupTime: o.pickupTime || "",
-    kitchenNote: o.kitchenNote || ""
+    kitchenNote: o.kitchenNote || "",
+    trackingToken: o.trackingToken || ""
   };
 }
 
@@ -244,6 +249,92 @@ function normalizePhone(raw) {
 function maskName(name) {
   const parts = String(name || "").trim().split(/\s+/);
   return parts.map(p => p.length <= 2 ? p[0] + "*" : p.slice(0, 2) + "*".repeat(Math.min(4, p.length - 2))).join(" ");
+}
+
+const ACTIVE_ORDER_STATUSES = ["Pending", "Confirmed", "Preparing", "Ready for Pickup"];
+const PUBLIC_STATUS_LABELS = {
+  "Pending": "Order receive ho gaya hai (Kitchen confirmation pending)",
+  "Confirmed": "Kitchen ne confirm kiya",
+  "Preparing": "Ban raha hai",
+  "Ready for Pickup": "Pickup ke liye ready hai",
+  "Completed": "Completed",
+  "Cancelled": "Cancelled"
+};
+
+function getIstParts(nowDate) {
+  const d = nowDate instanceof Date ? nowDate : new Date();
+  const fmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hour12: false
+  });
+  const parts = {};
+  for (const p of fmt.formatToParts(d)) parts[p.type] = p.value;
+  const h = Number(parts.hour) % 24;
+  const m = Number(parts.minute);
+  return {
+    dateStr: `${parts.year}-${parts.month}-${parts.day}`,
+    mins: h * 60 + m,
+    istEpochMs: Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), h, m, 0)
+  };
+}
+
+function parseSlotTimeRange(slotStr) {
+  const m = String(slotStr || "").match(/(\d{1,2}):(\d{2})\s*(AM|PM)\s*[–-]\s*(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+  if (!m) return null;
+  const toMins = (hh, mm, ap) => {
+    let h = Number(hh) % 12;
+    if (ap.toUpperCase() === "PM") h += 12;
+    return h * 60 + Number(mm);
+  };
+  return { startMins: toMins(m[1], m[2], m[3]), endMins: toMins(m[4], m[5], m[6]) };
+}
+
+function validatePickupSlot(pickupDate, pickupTime, settings, nowDate) {
+  const cfg = (settings && settings.pickupConfig) || PICKUP_CONFIG;
+  const leadHours = Number((settings && settings.preOrderLeadHours) || cfg.leadHours || 4);
+  const closeMins = Number(cfg.closeMins || 20 * 60);
+  const closeLabel = cfg.closeLabel || "8:00 PM";
+  const dateClean = sanitizeText(pickupDate, 20);
+  const timeClean = sanitizeText(pickupTime, 60);
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateClean)) {
+    return { ok: false, error: "Please select a valid pickup date." };
+  }
+  if (!timeClean) {
+    return { ok: false, error: "Please select a valid pickup time slot." };
+  }
+
+  const matchedSlot = (cfg.slots || []).find(s => s.id === timeClean || s.label === timeClean || timeClean.startsWith(s.label.split(" (")[0]));
+  const parsedRange = matchedSlot ? { startMins: matchedSlot.startMins, endMins: matchedSlot.endMins } : parseSlotTimeRange(timeClean);
+  if (!parsedRange) {
+    return { ok: false, error: "Selected pickup slot is invalid. Please choose an available slot." };
+  }
+  if (parsedRange.endMins > closeMins) {
+    return { ok: false, error: `Pickup slots must finish by our ${closeLabel} closing time.` };
+  }
+  if (!matchedSlot) {
+    return { ok: false, error: `Selected pickup slot is not available. Please choose a valid slot ending by ${closeLabel}.` };
+  }
+
+  const [y, mo, da] = dateClean.split("-").map(Number);
+  const slotStartIstMs = Date.UTC(y, mo - 1, da, Math.floor(parsedRange.startMins / 60), parsedRange.startMins % 60, 0);
+  const nowIst = getIstParts(nowDate);
+  const minAllowedIstMs = nowIst.istEpochMs + leadHours * 60 * 60 * 1000;
+  const maxAllowedIstMs = nowIst.istEpochMs + 31 * 24 * 60 * 60 * 1000;
+
+  if (slotStartIstMs < minAllowedIstMs) {
+    return { ok: false, error: `Minimum ${leadHours} hours advance notice (Pune/IST) is required for pre-orders. Please choose a later slot or the next available date.` };
+  }
+  if (slotStartIstMs > maxAllowedIstMs) {
+    return { ok: false, error: "Pickup date must be within the next 30 days." };
+  }
+
+  return { ok: true, pickupDate: dateClean, pickupTime: matchedSlot.label };
+}
+
+function generateTrackingToken() {
+  return crypto.randomBytes(24).toString("base64url");
 }
 
 function validateAndPriceItems(requestedItems, liveMenu) {
@@ -306,7 +397,7 @@ async function sendCustomerWhatsAppAuto(order, req) {
   const host = (req && req.headers && req.headers.host) || "";
   const origin = (req && req.headers && req.headers.origin) || (host ? `${proto}://${host}` : "https://suviscrazykitchen-5m3347srr-samyakjn011-5929.vercel.app");
   const itemsText = (order.items || []).map(i => `• ${i.name} (${i.variantLabel}) × ${i.qty} = ₹${i.lineTotal}`).join("\n");
-  const msg = `Hello ${order.customerName},\nYour order at *Suvi's Crazy Kitchen* has been placed successfully!\n\n*Order ID:* #${order.id}\n${itemsText}\n\n*Total Amount:* ₹${order.total}\n*Order Status:* ${order.orderStatus}\n*Payment Status:* ${order.paymentStatus}\n${order.pickupDate || order.pickupTime ? `*Preferred Pickup Slot:* ${order.pickupDate || ""} ${order.pickupTime || ""}\n` : ""}\nTrack your order anytime using your mobile number:\n${origin}/#/track-order\n\nThank you for ordering from Suvi's Crazy Kitchen, Wakad, Pune.`;
+  const msg = `Hello ${order.customerName},\nYour order at *Suvi's Crazy Kitchen* has been placed successfully!\n\n*Order ID:* #${order.id}\n${itemsText}\n\n*Total Amount:* ₹${order.total}\n*Order Status:* ${order.orderStatus}\n*Payment Status:* ${order.paymentStatus}\n${order.pickupDate || order.pickupTime ? `*Preferred Pickup Slot:* ${order.pickupDate || ""} ${order.pickupTime || ""}\n` : ""}\nTrack your order anytime using your mobile number:\n${order.trackingToken ? `${origin}/#/track-order?t=${encodeURIComponent(order.trackingToken)}` : `${origin}/#/track-order`}\n\nThank you for ordering from Suvi's Crazy Kitchen, Wakad, Pune.`;
   try {
     const resp = await fetch(`https://graph.facebook.com/v20.0/${phoneId}/messages`, {
       method: "POST",
@@ -405,6 +496,12 @@ module.exports = async function handler(req, res) {
           return res.status(400).json({ ok: false, error: "Please provide a valid name, 10-digit mobile number, and full Wakad/Pune address." });
         }
 
+        const nowClock = (process.env.NODE_ENV === "test" && body._testNowIso) ? new Date(body._testNowIso) : new Date();
+        const slotCheck = validatePickupSlot(rawOrder.pickupDate, rawOrder.pickupTime, settings, nowClock);
+        if (!slotCheck.ok) {
+          return res.status(400).json({ ok: false, error: slotCheck.error });
+        }
+
         const liveMenu = await getJson(cfg, KEYS.menu, null);
         const priced = validateAndPriceItems(rawOrder.items, liveMenu);
         if (priced.error) {
@@ -417,26 +514,28 @@ module.exports = async function handler(req, res) {
           return res.status(400).json({ ok: false, error: "UPI Reference / UTR must be 6 to 35 alphanumeric characters." });
         }
 
-        // Genuine payment verification: NEVER auto-verify from customer UTR!
         const paymentStatus = paymentMethod === "cod"
           ? "Pay on Confirmation"
           : (upiRef ? "Pending Verification" : "Awaiting Payment");
 
         const orderId = "SCK-" + crypto.randomInt(100000, 999999);
-        const nowIso = new Date().toISOString();
-        const displayTime = new Date().toLocaleString("en-IN", {
+        const trackingToken = generateTrackingToken();
+        const nowIso = nowClock.toISOString();
+        const displayTime = nowClock.toLocaleString("en-IN", {
           timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit"
         });
 
         const cleanOrder = {
           id: orderId,
+          trackingToken,
           createdAt: nowIso,
+          updatedAt: nowIso,
           time: displayTime,
           customerName,
           customerPhone: phone10,
           address,
-          pickupDate: sanitizeText(rawOrder.pickupDate, 30),
-          pickupTime: sanitizeText(rawOrder.pickupTime, 30),
+          pickupDate: slotCheck.pickupDate,
+          pickupTime: slotCheck.pickupTime,
           note: sanitizeText(rawOrder.note, 300),
           isJain: Boolean(rawOrder.isJain),
           paymentMethod,
@@ -459,21 +558,29 @@ module.exports = async function handler(req, res) {
         return res.status(200).json({ ok: true, connected: true, order: cleanOrder, whatsappAutoSent: Boolean(waNotify.sent) });
       }
 
-      // 2. Customer Submit/Update UTR for Existing Order (Sets Pending Verification, NEVER Verified)
+      // 2. Customer Submit/Update UTR for Existing Order (Via Private Tracking Token; NEVER auto-verifies)
       if (action === "submit_utr") {
         const rl = await checkRateLimit(cfg, "utr", ip, 15, 900);
         if (!rl.allowed) return res.status(429).json({ ok: false, error: "Too many requests. Please try again later." });
 
+        const token = sanitizeText(body.token, 120);
         const orderId = sanitizeText(body.orderId, 30).toUpperCase();
         const phoneLast4 = normalizePhone(body.phoneLast4).slice(-4);
         const upiRef = sanitizeText(body.upiRef, 40).replace(/[^a-zA-Z0-9-]/g, "");
-        if (!orderId || phoneLast4.length !== 4 || upiRef.length < 6) {
-          return res.status(400).json({ ok: false, error: "Valid Order ID, last 4 digits of mobile, and 6+ char UTR are required." });
+        if (upiRef.length < 6 || upiRef.length > 35) {
+          return res.status(400).json({ ok: false, error: "UPI Reference / UTR must be 6 to 35 alphanumeric characters." });
         }
 
         const orders = await getJson(cfg, KEYS.orders, []);
-        const idx = orders.findIndex(o => String(o.id || "").toUpperCase() === orderId && normalizePhone(o.customerPhone).endsWith(phoneLast4));
-        if (idx === -1) return res.status(404).json({ ok: false, error: "Order not found. Check Order ID and mobile number." });
+        let idx = -1;
+        if (token && token.length >= 16) {
+          idx = orders.findIndex(o => o.trackingToken && safeEqual(o.trackingToken, token));
+        } else if (orderId && phoneLast4.length === 4) {
+          idx = orders.findIndex(o => String(o.id || "").toUpperCase() === orderId && normalizePhone(o.customerPhone).endsWith(phoneLast4));
+        } else {
+          return res.status(400).json({ ok: false, error: "Valid private tracking token is required to submit UTR." });
+        }
+        if (idx === -1) return res.status(404).json({ ok: false, error: "Order not found." });
 
         const ord = normalizeOrder(orders[idx]);
         if (ord.paymentStatus === "Verified") {
@@ -481,64 +588,86 @@ module.exports = async function handler(req, res) {
         }
         ord.upiRef = upiRef;
         ord.paymentStatus = "Pending Verification";
+        ord.updatedAt = new Date().toISOString();
         orders[idx] = ord;
         await setJson(cfg, KEYS.orders, orders);
         return res.status(200).json({ ok: true, connected: true, orderStatus: ord.orderStatus, paymentStatus: ord.paymentStatus });
       }
 
-      // 3. Secure Customer Order Tracking (10-Digit Mobile No. OR Order ID + Last 4 Digits)
-      if (action === "track_order") {
-        const rl = await checkRateLimit(cfg, "track", ip, 25, 900);
+      // 3A. Private One-Tap Order Tracking (By Unguessable Private Token — Strictly Scoped to That Single Order)
+      if (action === "track_private") {
+        const rl = await checkRateLimit(cfg, "track_priv", ip, 40, 900);
         if (!rl.allowed) return res.status(429).json({ ok: false, error: "Too many tracking requests. Please wait a few minutes." });
 
-        const orderId = sanitizeText(body.orderId, 30).toUpperCase();
-        const phoneFull = normalizePhone(body.phone || body.customerPhone);
-        const phoneLast4 = normalizePhone(body.phoneLast4 || body.phone).slice(-4);
+        const token = sanitizeText(body.token, 120);
+        if (!token || token.length < 16) {
+          return res.status(400).json({ ok: false, error: "Invalid tracking link." });
+        }
 
         const orders = await getJson(cfg, KEYS.orders, []);
-        let matches = [];
-
-        if (phoneFull.length === 10 && !orderId) {
-          matches = orders.filter(o => normalizePhone(o.customerPhone) === phoneFull).slice(0, 10);
-        } else if (orderId && phoneLast4.length === 4) {
-          const found = orders.find(o => String(o.id || "").toUpperCase() === orderId && normalizePhone(o.customerPhone).endsWith(phoneLast4));
-          if (found) matches = [found];
-        } else {
-          return res.status(400).json({ ok: false, error: "Enter your 10-digit mobile number (or Order ID + mobile number) to track your orders." });
+        const found = orders.find(o => o.trackingToken && safeEqual(o.trackingToken, token));
+        if (!found) {
+          return res.status(404).json({ ok: false, error: "Order not found for this private tracking link." });
         }
 
-        if (!matches.length) {
-          return res.status(404).json({ ok: false, error: "No orders found for this mobile number / Order ID. Please double-check and try again." });
-        }
-
-        const toSafe = (raw) => {
-          const ord = normalizeOrder(raw);
-          return {
+        const ord = normalizeOrder(found);
+        return res.status(200).json({
+          ok: true,
+          connected: true,
+          tracking: {
             id: ord.id,
             time: ord.time,
-            customerMasked: maskName(ord.customerName),
             pickupDate: ord.pickupDate,
             pickupTime: ord.pickupTime,
             orderStatus: ord.orderStatus,
+            statusLabel: PUBLIC_STATUS_LABELS[ord.orderStatus] || ord.orderStatus,
             paymentMethod: ord.paymentMethod,
             paymentStatus: ord.paymentStatus,
             hasUpiRef: Boolean(ord.upiRef),
             total: ord.total,
             isJain: Boolean(ord.isJain),
+            note: ord.note || "",
             items: ord.items
-          };
-        };
-
-        const trackingList = matches.map(toSafe);
-        return res.status(200).json({
-          ok: true,
-          connected: true,
-          tracking: trackingList[0],
-          orders: trackingList
+          }
         });
       }
 
-      // 4. Party Enquiry Submission
+      // 3B. Public Mobile-Only Basic Tracking (STRICT PRIVACY: Latest Active Order Basic Kitchen Status ONLY!)
+      if (action === "track_order") {
+        const rl = await checkRateLimit(cfg, "track", ip, 25, 900);
+        if (!rl.allowed) return res.status(429).json({ ok: false, error: "Too many tracking requests. Please wait a few minutes." });
+
+        const phoneFull = normalizePhone(body.phone || body.customerPhone);
+        if (phoneFull.length !== 10) {
+          return res.status(400).json({ ok: false, error: "Please enter a valid 10-digit mobile number." });
+        }
+
+        const orders = await getJson(cfg, KEYS.orders, []);
+        const latestActive = orders
+          .map(normalizeOrder)
+          .find(o => normalizePhone(o.customerPhone) === phoneFull && ACTIVE_ORDER_STATUSES.includes(o.orderStatus));
+
+        if (!latestActive) {
+          return res.status(200).json({
+            ok: true,
+            connected: true,
+            found: false,
+            message: "Is number par koi active order nahi mila."
+          });
+        }
+
+        return res.status(200).json({
+          ok: true,
+          connected: true,
+          found: true,
+          status: {
+            orderStatus: latestActive.orderStatus,
+            statusLabel: PUBLIC_STATUS_LABELS[latestActive.orderStatus] || latestActive.orderStatus,
+            updatedAt: latestActive.updatedAt || latestActive.createdAt || ""
+          }
+        });
+      }
+
       if (action === "create_enquiry") {
         const rl = await checkRateLimit(cfg, "enquiry", ip, 10, 900);
         if (!rl.allowed) return res.status(429).json({ ok: false, error: "Too many enquiries. Please WhatsApp us directly." });

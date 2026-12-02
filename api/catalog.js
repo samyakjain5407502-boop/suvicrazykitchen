@@ -1,12 +1,29 @@
 // Authoritative menu catalog & default settings for server-side price calculation.
+const PICKUP_CONFIG = {
+  timeZone: "Asia/Kolkata",
+  openMins: 10 * 60,
+  closeMins: 20 * 60,
+  openLabel: "10:00 AM",
+  closeLabel: "8:00 PM",
+  hoursLabel: "10:00 AM – 8:00 PM",
+  leadHours: 4,
+  slots: [
+    { id: "11:00-13:00", label: "11:00 AM – 1:00 PM (Lunch)", startMins: 11 * 60, endMins: 13 * 60 },
+    { id: "13:00-15:00", label: "1:00 PM – 3:00 PM (Afternoon)", startMins: 13 * 60, endMins: 15 * 60 },
+    { id: "16:30-18:30", label: "4:30 PM – 6:30 PM (Evening Snacks)", startMins: 16 * 60 + 30, endMins: 18 * 60 + 30 },
+    { id: "18:00-20:00", label: "6:00 PM – 8:00 PM (Dinner)", startMins: 18 * 60, endMins: 20 * 60 }
+  ]
+};
+
 const DEFAULT_SETTINGS = {
   upiId: "9075312314@upi",
   payeeName: "Suvis Crazy Kitchen",
   whatsappPhone: "919075312314",
   isOpen: true,
-  businessHours: "10:00 AM – 8:00 PM (Pre-Orders Only)",
+  businessHours: `${PICKUP_CONFIG.hoursLabel} (Pre-Orders Only)`,
   holidayNotice: "",
-  preOrderLeadHours: 4,
+  preOrderLeadHours: PICKUP_CONFIG.leadHours,
+  pickupConfig: PICKUP_CONFIG,
   notice: "★ Customisation Available on All Orders • Pristine Prolife Phase 1, Wakad, Pune ★"
 };
 
@@ -124,4 +141,4 @@ const DEFAULT_MENU = [
   }
 ];
 
-module.exports = { DEFAULT_SETTINGS, DEFAULT_MENU };
+module.exports = { PICKUP_CONFIG, DEFAULT_SETTINGS, DEFAULT_MENU };
