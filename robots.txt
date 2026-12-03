@@ -1,6 +1,6 @@
 User-agent: *
 Allow: /
-Disallow: /api/
 Disallow: /admin
+Disallow: /api/
 
-Sitemap: https://suviscrazykitchen-5m3347srr-samyakjn011-5929.vercel.app/sitemap.xml
+Sitemap: https://suviscrazykitchen.vercel.app/sitemap.xml

@@ -1,32 +1,221 @@
 // Suvi's Crazy Kitchen — Hardened Production Serverless API (Vercel + Upstash Redis)
-// Features:
-// - Zero hardcoded default PINs in frontend; supports ADMIN_PASSCODE env var or first-time salted SHA-256 setup
-// - Signed HttpOnly; SameSite=Strict; Secure session cookies (HMAC-SHA256)
-// - Redis-backed sliding-window rate limiting (with in-memory fallback)
-// - Authoritative server-side price, MOQ, and stock validation (prevents price tampering)
-// - Idempotency keys to prevent duplicate orders on retries/double-clicks
-// - Separate orderStatus & paymentStatus (UTR submission -> Pending Verification, never auto-verified)
-// - Secure order tracking (Order ID + phone last 4 digits, masked PII)
-// - Non-destructive schema normalization preserving all existing v1 Redis records
+// Zero external npm dependencies; Node 18+
+// - Zero WhatsApp Business API dependency (manual click-to-chat only)
+// - Atomic per-record Redis storage via Lua EVAL (zero lost writes, zero array caps)
+// - Payload-bound idempotency keys & unique order ID collision regeneration
+// - Strict auth: 32+ char SESSION_SECRET, 10+ char passcode, owner-authorised setup,
+//   failed-only atomic login rate limiter (fail-closed), server-side session revocation & session versioning
+// - Strict menu schema validation, exact variant pricing, malformed JSON -> HTTP 400
+// - Fulfilment-aware address validation (Pickup allowed without customer address; Delivery requires address)
+// - Fulfilment-gated branded receipt enforcement & privacy-hardened public mobile lookup
 
 const crypto = require("crypto");
 const { PICKUP_CONFIG, DEFAULT_SETTINGS, DEFAULT_MENU } = require("./catalog");
+const { NEW_KEYS, readStrictJson, runLegacyMigration } = require("./migrate");
+
+const DEFAULT_SITE_URL = "https://suviscrazykitchen.vercel.app";
+const KITCHEN_PICKUP_ADDRESS = "Pristine Prolife Phase 1, Wakad, Pune";
 
 const KEYS = {
-  orders: "suvis:orders",
-  enquiries: "suvis:enquiries",
   menu: "suvis:menu",
   settings: "suvis:settings",
-  auth: "suvis:auth"
+  auth: "suvis:auth",
+  sessionVersion: "suvis:auth:sv",
+  revokedPrefix: "suvis:revoked:sid:",
+  idemPrefix: "suvis:idem:",
+  orderPrefix: NEW_KEYS.orderPrefix,
+  ordersIdx: NEW_KEYS.ordersIdx,
+  orderTokPrefix: NEW_KEYS.orderTokPrefix,
+  phonePrefix: NEW_KEYS.phonePrefix,
+  deletedOrders: NEW_KEYS.deletedOrders,
+  enquiryPrefix: NEW_KEYS.enquiryPrefix,
+  enquiriesIdx: NEW_KEYS.enquiriesIdx
 };
 
 const COOKIE_NAME = "sck_admin_session";
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
-const VALID_ORDER_STATUSES = ["Pending", "Confirmed", "Preparing", "Ready for Pickup", "Picked up", "Delivered", "Completed", "Cancelled"];
-const VALID_PAYMENT_STATUSES = ["Awaiting Payment", "Pending Verification", "Verified", "Failed", "Pay on Confirmation"];
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const MIN_PASSCODE_LEN = 10;
+const MIN_SESSION_SECRET_LEN = 32;
 
-// Local fallback rate-limit map (used only if Redis is unavailable)
-const memRateLimits = new Map();
+const VALID_ORDER_STATUSES = [
+  "Pending", "Confirmed", "Preparing", "Ready for Pickup",
+  "Picked up", "Delivered", "Completed", "Cancelled"
+];
+const ACTIVE_ORDER_STATUSES = ["Pending", "Confirmed", "Preparing", "Ready for Pickup"];
+const VALID_PAYMENT_STATUSES = [
+  "Awaiting Payment", "Pending Verification", "Verified", "Failed", "Pay on Confirmation"
+];
+const PUBLIC_STATUS_LABELS = {
+  "Pending": "Order received (awaiting kitchen confirmation)",
+  "Confirmed": "Confirmed by kitchen",
+  "Preparing": "Being prepared",
+  "Ready for Pickup": "Ready for pickup",
+  "Picked up": "Picked up",
+  "Delivered": "Delivered",
+  "Completed": "Completed",
+  "Cancelled": "Cancelled"
+};
+
+// ==================== ATOMIC REDIS LUA SCRIPTS ====================
+
+// Atomic rate-limit increment with expiry on first hit
+const LUA_RL_INCR = `
+local c = redis.call('INCR', KEYS[1])
+if c == 1 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+end
+return c
+`;
+
+// Atomic order creation:
+// KEYS: [1]=idemKey, [2]=orderKey, [3]=ordersIdx, [4]=tokKey, [5]=phoneIdx, [6]=deletedOrdersSet
+// ARGV: [1]=payloadHash, [2]=orderId, [3]=orderJson, [4]=scoreMs, [5]=idemTtlSec
+const LUA_CREATE_ORDER = `
+if KEYS[1] ~= '' then
+  local existingIdem = redis.call('GET', KEYS[1])
+  if existingIdem then
+    local ok, parsed = pcall(cjson.decode, existingIdem)
+    if ok and parsed and parsed.payloadHash == ARGV[1] then
+      local existingOrd = redis.call('GET', 'suvis:order:' .. tostring(parsed.orderId))
+      if existingOrd then
+        return {'duplicate', existingOrd}
+      end
+    end
+    return {'idem_conflict', ''}
+  end
+end
+
+if redis.call('EXISTS', KEYS[2]) == 1 or redis.call('SISMEMBER', KEYS[6], ARGV[2]) == 1 then
+  return {'id_collision', ''}
+end
+
+redis.call('SET', KEYS[2], ARGV[3])
+redis.call('ZADD', KEYS[3], tonumber(ARGV[4]), ARGV[2])
+redis.call('SET', KEYS[4], ARGV[2])
+redis.call('ZADD', KEYS[5], tonumber(ARGV[4]), ARGV[2])
+
+if KEYS[1] ~= '' then
+  local idemRecord = cjson.encode({ payloadHash = ARGV[1], orderId = ARGV[2] })
+  redis.call('SET', KEYS[1], idemRecord, 'EX', tonumber(ARGV[5]))
+end
+
+return {'created', ARGV[3]}
+`;
+
+// Atomic customer UTR update (never overwrites concurrent admin fields; never marks Verified)
+// KEYS: [1]=orderKey
+// ARGV: [1]=upiRef, [2]=updatedAtIso
+const LUA_PATCH_ORDER_UTR = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return {'not_found', ''} end
+local ok, ord = pcall(cjson.decode, raw)
+if not ok or type(ord) ~= 'table' then return {'corrupt', ''} end
+if ord.paymentStatus == 'Verified' then
+  return {'already_verified', raw}
+end
+ord.upiRef = ARGV[1]
+ord.paymentStatus = 'Pending Verification'
+ord.updatedAt = ARGV[2]
+local updated = cjson.encode(ord)
+redis.call('SET', KEYS[1], updated)
+return {'ok', updated}
+`;
+
+// Atomic admin order update (merges only admin-supplied fields; preserves concurrent customer upiRef!)
+// KEYS: [1]=orderKey
+// ARGV: [1]=patchJson
+const LUA_PATCH_ORDER_ADMIN = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return {'not_found', ''} end
+local ok, ord = pcall(cjson.decode, raw)
+if not ok or type(ord) ~= 'table' then return {'corrupt', ''} end
+local ok2, patch = pcall(cjson.decode, ARGV[1])
+if not ok2 or type(patch) ~= 'table' then return {'bad_patch', ''} end
+
+if patch.orderStatus ~= nil then
+  ord.orderStatus = patch.orderStatus
+  ord.status = patch.orderStatus
+  if (patch.orderStatus == 'Delivered' or patch.orderStatus == 'Picked up') and (not ord.fulfilledAt or ord.fulfilledAt == cjson.null or ord.fulfilledAt == '') then
+    ord.fulfilledAt = patch.nowIso
+    ord.fulfilledAtIst = patch.nowIst
+  end
+end
+if patch.paymentStatus ~= nil then
+  ord.paymentStatus = patch.paymentStatus
+  if patch.paymentStatus == 'Verified' and (not ord.paymentVerifiedAt or ord.paymentVerifiedAt == cjson.null or ord.paymentVerifiedAt == '') then
+    ord.paymentVerifiedAt = patch.nowIso
+  end
+end
+if patch.kitchenNote ~= nil then
+  ord.kitchenNote = patch.kitchenNote
+end
+ord.updatedAt = patch.nowIso
+local updated = cjson.encode(ord)
+redis.call('SET', KEYS[1], updated)
+return {'ok', updated}
+`;
+
+// Atomic order deletion + deleted-set tombstone (so migration never re-imports deleted orders)
+// KEYS: [1]=orderKey, [2]=ordersIdx, [3]=deletedSet
+// ARGV: [1]=orderId
+const LUA_DELETE_ORDER = `
+local raw = redis.call('GET', KEYS[1])
+if raw then
+  local ok, ord = pcall(cjson.decode, raw)
+  if ok and type(ord) == 'table' then
+    if ord.trackingToken and ord.trackingToken ~= '' then
+      redis.call('DEL', 'suvis:order:tok:' .. tostring(ord.trackingToken))
+    end
+    if ord.customerPhone and ord.customerPhone ~= '' then
+      redis.call('ZREM', 'suvis:phone:' .. tostring(ord.customerPhone) .. ':orders', ARGV[1])
+    end
+  end
+end
+redis.call('DEL', KEYS[1])
+redis.call('ZREM', KEYS[2], ARGV[1])
+redis.call('SADD', KEYS[3], ARGV[1])
+return 1
+`;
+
+// Atomic enquiry creation
+// KEYS: [1]=enquiryKey, [2]=enquiriesIdx
+// ARGV: [1]=enqId, [2]=enqJson, [3]=scoreMs
+const LUA_CREATE_ENQUIRY = `
+if redis.call('EXISTS', KEYS[1]) == 1 then return {'id_collision', ''} end
+redis.call('SET', KEYS[1], ARGV[2])
+redis.call('ZADD', KEYS[2], tonumber(ARGV[3]), ARGV[1])
+return {'created', ARGV[2]}
+`;
+
+// Atomic enquiry status update
+// KEYS: [1]=enquiryKey
+// ARGV: [1]=status, [2]=updatedAtIso
+const LUA_PATCH_ENQUIRY = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return {'not_found', ''} end
+local ok, enq = pcall(cjson.decode, raw)
+if not ok or type(enq) ~= 'table' then return {'corrupt', ''} end
+enq.status = ARGV[1]
+enq.updatedAt = ARGV[2]
+local updated = cjson.encode(enq)
+redis.call('SET', KEYS[1], updated)
+return {'ok', updated}
+`;
+
+// ==================== CORE HELPERS ====================
+
+function getValidatedSiteUrl() {
+  const raw = String(process.env.SITE_URL || DEFAULT_SITE_URL).trim();
+  try {
+    const u = new URL(raw);
+    const isHttps = u.protocol === "https:";
+    const isLocalHttp = u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1");
+    if (!isHttps && !isLocalHttp) return DEFAULT_SITE_URL;
+    return u.origin;
+  } catch (_) {
+    return DEFAULT_SITE_URL;
+  }
+}
 
 function getRedisConfig() {
   const url = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || "";
@@ -34,12 +223,10 @@ function getRedisConfig() {
   return { url: url.replace(/\/+$/, ""), token, configured: Boolean(url && token) };
 }
 
-function getSessionSecret(cfg) {
-  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
-    return process.env.SESSION_SECRET;
-  }
-  const seed = (process.env.ADMIN_PASSCODE || "") + "|" + (cfg.token || "local-fallback-seed");
-  return crypto.createHash("sha256").update("sck-session-v2:" + seed).digest("hex");
+function getStrictSessionSecret() {
+  const secret = String(process.env.SESSION_SECRET || "").trim();
+  if (secret.length < MIN_SESSION_SECRET_LEN) return null;
+  return secret;
 }
 
 function getClientIp(req) {
@@ -49,9 +236,9 @@ function getClientIp(req) {
 }
 
 function setSecurityHeaders(req, res) {
+  const siteOrigin = getValidatedSiteUrl();
   const origin = req.headers && req.headers.origin;
-  const host = req.headers && req.headers.host;
-  if (origin && host && (origin === `https://${host}` || origin === `http://${host}`)) {
+  if (origin && origin === siteOrigin) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Vary", "Origin");
@@ -78,14 +265,13 @@ async function redisCmd(cfg, commandArray) {
   return data.result;
 }
 
-async function getJson(cfg, key, fallback) {
-  const raw = await redisCmd(cfg, ["GET", key]);
-  if (raw === null || raw === undefined) return fallback;
-  try {
-    return typeof raw === "string" ? JSON.parse(raw) : raw;
-  } catch (_) {
-    return fallback;
-  }
+async function redisEval(cfg, script, keys, args) {
+  return redisCmd(cfg, ["EVAL", script, String(keys.length), ...keys, ...args.map(String)]);
+}
+
+async function getJsonSafe(cfg, key, fallback) {
+  const res = await readStrictJson(redisCmd, cfg, key);
+  return res.exists ? res.value : fallback;
 }
 
 async function setJson(cfg, key, value, ttlSec) {
@@ -97,25 +283,47 @@ async function setJson(cfg, key, value, ttlSec) {
   }
 }
 
-async function checkRateLimit(cfg, bucket, ip, maxRequests, windowSec) {
+async function checkGeneralRateLimit(cfg, bucket, ip, maxRequests, windowSec) {
   const rlKey = `suvis:rl:${bucket}:${ip}`;
-  try {
-    if (cfg.configured) {
-      const count = Number(await redisCmd(cfg, ["INCR", rlKey]));
-      if (count === 1) await redisCmd(cfg, ["EXPIRE", rlKey, String(windowSec)]);
-      return { allowed: count <= maxRequests, remaining: Math.max(0, maxRequests - count) };
-    }
-  } catch (_) { /* fall back to memory */ }
-
-  const now = Date.now();
-  const entry = memRateLimits.get(rlKey);
-  if (!entry || now > entry.resetAt) {
-    memRateLimits.set(rlKey, { count: 1, resetAt: now + windowSec * 1000 });
-    return { allowed: true, remaining: maxRequests - 1 };
-  }
-  entry.count += 1;
-  return { allowed: entry.count <= maxRequests, remaining: Math.max(0, maxRequests - entry.count) };
+  const count = Number(await redisEval(cfg, LUA_RL_INCR, [rlKey], [windowSec]));
+  return { allowed: count <= maxRequests, remaining: Math.max(0, maxRequests - count) };
 }
+
+// Failed-only atomic login rate limiter (per-IP + bounded global; fail-closed on Redis error!)
+const LOGIN_IP_MAX_FAILURES = 5;
+const LOGIN_GLOBAL_MAX_FAILURES = 40;
+const LOGIN_WINDOW_SEC = 900;
+
+async function checkLoginLockout(cfg, ip) {
+  const ipKey = `suvis:rl:login_fail_ip:${ip}`;
+  const globalKey = `suvis:rl:login_fail_global`;
+  const [ipRaw, globalRaw] = await Promise.all([
+    redisCmd(cfg, ["GET", ipKey]),
+    redisCmd(cfg, ["GET", globalKey])
+  ]);
+  const ipCount = Number(ipRaw || 0);
+  const globalCount = Number(globalRaw || 0);
+  if (ipCount >= LOGIN_IP_MAX_FAILURES || globalCount >= LOGIN_GLOBAL_MAX_FAILURES) {
+    return { locked: true, retryAfter: LOGIN_WINDOW_SEC };
+  }
+  return { locked: false };
+}
+
+async function recordLoginFailure(cfg, ip) {
+  const ipKey = `suvis:rl:login_fail_ip:${ip}`;
+  const globalKey = `suvis:rl:login_fail_global`;
+  await Promise.all([
+    redisEval(cfg, LUA_RL_INCR, [ipKey], [LOGIN_WINDOW_SEC]),
+    redisEval(cfg, LUA_RL_INCR, [globalKey], [LOGIN_WINDOW_SEC])
+  ]);
+}
+
+async function resetLoginFailure(cfg, ip) {
+  const ipKey = `suvis:rl:login_fail_ip:${ip}`;
+  await redisCmd(cfg, ["DEL", ipKey]);
+}
+
+// ==================== AUTH & SESSION REVOCATION ====================
 
 function hashPasscode(passcode, salt) {
   const useSalt = salt || crypto.randomBytes(16).toString("hex");
@@ -130,35 +338,59 @@ function safeEqual(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-async function getAuthState(cfg) {
-  if (process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim().length >= 4) {
-    return { mode: "env", passcode: process.env.ADMIN_PASSCODE.trim(), setupRequired: false };
+async function getSessionVersion(cfg) {
+  const raw = await redisCmd(cfg, ["GET", KEYS.sessionVersion]);
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 ? n : 1;
+}
+
+async function bumpSessionVersion(cfg) {
+  const next = Number(await redisCmd(cfg, ["INCR", KEYS.sessionVersion]));
+  if (next === 1) {
+    return Number(await redisCmd(cfg, ["INCR", KEYS.sessionVersion]));
   }
-  const storedAuth = await getJson(cfg, KEYS.auth, null);
+  return next;
+}
+
+async function getAuthState(cfg) {
+  const envPass = String(process.env.ADMIN_PASSCODE || "").trim();
+  if (envPass) {
+    if (envPass.length < MIN_PASSCODE_LEN) {
+      return { mode: "misconfigured", error: `ADMIN_PASSCODE must be at least ${MIN_PASSCODE_LEN} characters.`, setupRequired: false };
+    }
+    return { mode: "env", passcode: envPass, setupRequired: false };
+  }
+  const storedAuth = await getJsonSafe(cfg, KEYS.auth, null);
   if (storedAuth && storedAuth.salt && storedAuth.hash) {
     return { mode: "redis_hash", salt: storedAuth.salt, hash: storedAuth.hash, setupRequired: false };
   }
-  // Preserve backward compatibility with any legacy v1 settings.adminPin (migrated safely without exposing it)
-  const legacySettings = await getJson(cfg, KEYS.settings, null);
-  if (legacySettings && legacySettings.adminPin) {
-    return { mode: "legacy_pin", passcode: String(legacySettings.adminPin), setupRequired: false };
-  }
+  // Legacy settings.adminPin fallback is intentionally REMOVED for security.
   return { mode: "none", setupRequired: true };
 }
 
 async function verifyPasscode(cfg, input) {
   const auth = await getAuthState(cfg);
+  if (auth.mode === "misconfigured") return { ok: false, error: auth.error, setupRequired: false };
   if (auth.setupRequired) return { ok: false, setupRequired: true };
-  if (auth.mode === "env" || auth.mode === "legacy_pin") {
-    return { ok: safeEqual(String(input || "").trim(), auth.passcode), setupRequired: false };
+  if (auth.mode === "env") {
+    return { ok: safeEqual(String(input || "").trim(), auth.passcode), setupRequired: false, mode: "env" };
   }
   const derived = hashPasscode(String(input || "").trim(), auth.salt);
-  return { ok: safeEqual(derived.hash, auth.hash), setupRequired: false };
+  return { ok: safeEqual(derived.hash, auth.hash), setupRequired: false, mode: "redis_hash" };
 }
 
-function signSession(cfg) {
-  const payload = Buffer.from(JSON.stringify({ role: "admin", exp: Date.now() + SESSION_TTL_MS })).toString("base64url");
-  const sig = crypto.createHmac("sha256", getSessionSecret(cfg)).update(payload).digest("base64url");
+async function signSession(cfg) {
+  const secret = getStrictSessionSecret();
+  if (!secret) throw new Error(`Server auth misconfigured: SESSION_SECRET (${MIN_SESSION_SECRET_LEN}+ chars) is required.`);
+  const sv = await getSessionVersion(cfg);
+  const sid = crypto.randomBytes(16).toString("hex");
+  const payload = Buffer.from(JSON.stringify({
+    role: "admin",
+    sid,
+    sv,
+    exp: Date.now() + SESSION_TTL_MS
+  })).toString("base64url");
+  const sig = crypto.createHmac("sha256", secret).update(payload).digest("base64url");
   return `${payload}.${sig}`;
 }
 
@@ -174,19 +406,37 @@ function parseCookies(req) {
   return map;
 }
 
-function verifySessionCookie(req, cfg) {
+function decodeSessionCookie(req) {
+  const secret = getStrictSessionSecret();
+  if (!secret) return { ok: false, misconfigured: true };
   const cookies = parseCookies(req);
   const token = cookies[COOKIE_NAME];
-  if (!token || !token.includes(".")) return false;
+  if (!token || !token.includes(".")) return { ok: false };
   const [payload, sig] = token.split(".");
-  const expectedSig = crypto.createHmac("sha256", getSessionSecret(cfg)).update(payload).digest("base64url");
-  if (!safeEqual(sig, expectedSig)) return false;
+  const expectedSig = crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  if (!safeEqual(sig, expectedSig)) return { ok: false };
   try {
     const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    return parsed && parsed.role === "admin" && Number(parsed.exp) > Date.now();
+    if (!parsed || parsed.role !== "admin" || !parsed.sid || Number(parsed.exp) <= Date.now()) {
+      return { ok: false };
+    }
+    return { ok: true, session: parsed };
   } catch (_) {
-    return false;
+    return { ok: false };
   }
+}
+
+async function verifySessionCookie(req, cfg) {
+  const decoded = decodeSessionCookie(req);
+  if (!decoded.ok) return decoded;
+  const { sid, sv } = decoded.session;
+  const [revoked, currentSv] = await Promise.all([
+    redisCmd(cfg, ["GET", KEYS.revokedPrefix + sid]),
+    getSessionVersion(cfg)
+  ]);
+  if (revoked !== null && revoked !== undefined) return { ok: false, revoked: true };
+  if (Number(sv) !== currentSv) return { ok: false, revoked: true };
+  return { ok: true, session: decoded.session };
 }
 
 function setSessionCookie(req, res, token) {
@@ -209,6 +459,16 @@ function clearSessionCookie(req, res) {
   res.setHeader("Set-Cookie", parts.join("; "));
 }
 
+// ==================== SANITIZATION, PICKUP & RECEIPT HELPERS ====================
+
+function sanitizeText(val, maxLen) {
+  return String(val || "").replace(/[<>]/g, "").trim().slice(0, maxLen);
+}
+
+function normalizePhone(raw) {
+  return String(raw || "").replace(/\D/g, "").slice(-10);
+}
+
 function sanitizePublicSettings(settings) {
   const merged = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   delete merged.adminPin;
@@ -216,6 +476,8 @@ function sanitizePublicSettings(settings) {
   merged.preOrderLeadHours = lead;
   merged.pickupConfig = { ...PICKUP_CONFIG, leadHours: lead };
   if (!merged.businessHours) merged.businessHours = `${PICKUP_CONFIG.hoursLabel} (Pre-Orders Only)`;
+  merged.siteUrl = getValidatedSiteUrl();
+  merged.pickupAddress = KITCHEN_PICKUP_ADDRESS;
   return merged;
 }
 
@@ -226,7 +488,7 @@ function normalizeOrder(o) {
     : (VALID_ORDER_STATUSES.includes(o.status) ? o.status : "Pending");
   let paymentStatus = VALID_PAYMENT_STATUSES.includes(o.paymentStatus) ? o.paymentStatus : null;
   if (!paymentStatus) {
-    if (o.paymentMethod === "cod") paymentStatus = "Pay on Confirmation";
+    if (o.paymentMethod === "cod" || o.paymentMethod === "later") paymentStatus = "Pay on Confirmation";
     else if (o.upiRef) paymentStatus = "Pending Verification";
     else paymentStatus = "Awaiting Payment";
   }
@@ -235,36 +497,15 @@ function normalizeOrder(o) {
     orderStatus,
     status: orderStatus,
     paymentStatus,
+    fulfilmentType: o.fulfilmentType === "pickup" ? "pickup" : "delivery",
+    fulfilledAt: o.fulfilledAt || null,
+    fulfilledAtIst: o.fulfilledAtIst || "",
     pickupDate: o.pickupDate || "",
     pickupTime: o.pickupTime || "",
     kitchenNote: o.kitchenNote || "",
-    trackingToken: o.trackingToken || "",
-    fulfilmentType: o.fulfilmentType === "pickup" ? "pickup" : "delivery",
-    fulfilledAt: o.fulfilledAt || null,
-    fulfilledAtIst: o.fulfilledAtIst || ""
+    trackingToken: o.trackingToken || ""
   };
 }
-
-function normalizePhone(raw) {
-  return String(raw || "").replace(/\D/g, "").slice(-10);
-}
-
-function maskName(name) {
-  const parts = String(name || "").trim().split(/\s+/);
-  return parts.map(p => p.length <= 2 ? p[0] + "*" : p.slice(0, 2) + "*".repeat(Math.min(4, p.length - 2))).join(" ");
-}
-
-const ACTIVE_ORDER_STATUSES = ["Pending", "Confirmed", "Preparing", "Ready for Pickup"];
-const PUBLIC_STATUS_LABELS = {
-  "Pending": "Order receive ho gaya hai (Kitchen confirmation pending)",
-  "Confirmed": "Kitchen ne confirm kiya",
-  "Preparing": "Ban raha hai",
-  "Ready for Pickup": "Pickup ke liye ready hai",
-  "Picked up": "Picked up",
-  "Delivered": "Delivered",
-  "Completed": "Completed",
-  "Cancelled": "Cancelled"
-};
 
 function getIstParts(nowDate) {
   const d = nowDate instanceof Date ? nowDate : new Date();
@@ -282,6 +523,15 @@ function getIstParts(nowDate) {
     mins: h * 60 + m,
     istEpochMs: Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), h, m, 0)
   };
+}
+
+function formatIstTimestamp(dateObj) {
+  const d = dateObj instanceof Date ? dateObj : new Date(dateObj || Date.now());
+  return d.toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit", month: "short", year: "numeric",
+    hour: "numeric", minute: "2-digit", hour12: true
+  }) + " IST";
 }
 
 function parseSlotTimeRange(slotStr) {
@@ -334,21 +584,7 @@ function validatePickupSlot(pickupDate, pickupTime, settings, nowDate) {
   if (slotStartIstMs > maxAllowedIstMs) {
     return { ok: false, error: "Pickup date must be within the next 30 days." };
   }
-
   return { ok: true, pickupDate: dateClean, pickupTime: matchedSlot.label };
-}
-
-function generateTrackingToken() {
-  return crypto.randomBytes(24).toString("base64url");
-}
-
-function formatIstTimestamp(dateObj) {
-  const d = dateObj instanceof Date ? dateObj : new Date(dateObj || Date.now());
-  return d.toLocaleString("en-IN", {
-    timeZone: "Asia/Kolkata",
-    day: "2-digit", month: "short", year: "numeric",
-    hour: "numeric", minute: "2-digit", hour12: true
-  }) + " IST";
 }
 
 function getReceiptPaymentLabel(paymentStatus) {
@@ -382,7 +618,6 @@ function buildReceiptData(order) {
     paymentLabel: getReceiptPaymentLabel(ord.paymentStatus),
     isJain: Boolean(ord.isJain),
     note: ord.note || "",
-    // Always read items & prices strictly from the saved order record (immune to later menu price changes)
     items: (ord.items || []).map(it => ({
       name: it.name,
       portion: it.variantLabel || it.label || "",
@@ -394,7 +629,94 @@ function buildReceiptData(order) {
   };
 }
 
+// ==================== STRICT MENU SCHEMA & ITEM VALIDATION ====================
 
+function validateMenuSchema(menu) {
+  if (!Array.isArray(menu) || menu.length === 0 || menu.length > 25) {
+    return { ok: false, error: "Menu must contain between 1 and 25 categories." };
+  }
+  const serialized = JSON.stringify(menu);
+  if (serialized.length > 200000) {
+    return { ok: false, error: "Menu payload exceeds maximum allowed size (200 KB)." };
+  }
+
+  const seenCatIds = new Set();
+  const seenItemIds = new Set();
+  let totalItems = 0;
+  const cleanMenu = [];
+
+  for (const cat of menu) {
+    if (!cat || typeof cat !== "object") return { ok: false, error: "Each menu category must be an object." };
+    const catId = sanitizeText(cat.id, 60);
+    const catName = sanitizeText(cat.name, 100);
+    if (!catId || !/^[a-z0-9-]+$/i.test(catId)) return { ok: false, error: `Invalid category ID: "${catId}".` };
+    if (seenCatIds.has(catId)) return { ok: false, error: `Duplicate category ID: "${catId}".` };
+    seenCatIds.add(catId);
+    if (!catName) return { ok: false, error: `Category "${catId}" requires a non-empty name.` };
+    if (!Array.isArray(cat.items) || cat.items.length > 80) {
+      return { ok: false, error: `Category "${catName}" must contain a valid items list.` };
+    }
+
+    const cleanItems = [];
+    for (const item of cat.items) {
+      totalItems++;
+      if (totalItems > 200) return { ok: false, error: "Menu cannot exceed 200 total items." };
+      if (!item || typeof item !== "object") return { ok: false, error: `Invalid item in category "${catName}".` };
+      const itemId = sanitizeText(item.id, 80);
+      const itemName = sanitizeText(item.name, 100);
+      if (!itemId || !/^[a-z0-9-]+$/i.test(itemId)) return { ok: false, error: `Invalid item ID: "${itemId}".` };
+      if (seenItemIds.has(itemId)) return { ok: false, error: `Duplicate item ID: "${itemId}".` };
+      seenItemIds.add(itemId);
+      if (!itemName) return { ok: false, error: `Item "${itemId}" requires a name.` };
+      if (typeof item.available !== "boolean") {
+        return { ok: false, error: `Item "${itemName}" must have a boolean "available" field.` };
+      }
+      if (item.moq !== undefined && item.moq !== null) {
+        if (!Number.isInteger(item.moq) || item.moq < 1 || item.moq > 100) {
+          return { ok: false, error: `Item "${itemName}" has an invalid MOQ (must be an integer between 1 and 100).` };
+        }
+      }
+      if (!Array.isArray(item.variants) || item.variants.length === 0 || item.variants.length > 10) {
+        return { ok: false, error: `Item "${itemName}" must have between 1 and 10 valid portions.` };
+      }
+      const seenLabels = new Set();
+      const cleanVariants = [];
+      for (const v of item.variants) {
+        if (!v || typeof v !== "object") return { ok: false, error: `Invalid portion for "${itemName}".` };
+        const label = sanitizeText(v.label, 40);
+        const price = Number(v.price);
+        if (!label) return { ok: false, error: `Empty portion label for "${itemName}".` };
+        if (seenLabels.has(label.toLowerCase())) return { ok: false, error: `Duplicate portion "${label}" for "${itemName}".` };
+        seenLabels.add(label.toLowerCase());
+        if (!Number.isFinite(price) || price <= 0 || price > 100000) {
+          return { ok: false, error: `Price for "${itemName} (${label})" must be a finite positive number (₹1–₹1,00,000).` };
+        }
+        cleanVariants.push({ label, price: Math.round(price * 100) / 100 });
+      }
+      const cleanItem = {
+        id: itemId,
+        name: itemName,
+        note: sanitizeText(item.note, 250),
+        available: item.available,
+        variants: cleanVariants
+      };
+      if (item.moq !== undefined && item.moq !== null) cleanItem.moq = item.moq;
+      cleanItems.push(cleanItem);
+    }
+
+    cleanMenu.push({
+      id: catId,
+      name: catName,
+      short: sanitizeText(cat.short || catName, 60),
+      badge: sanitizeText(cat.badge || "", 40),
+      blurb: sanitizeText(cat.blurb || "", 200),
+      specialty: Boolean(cat.specialty),
+      items: cleanItems
+    });
+  }
+
+  return { ok: true, menu: cleanMenu };
+}
 
 function validateAndPriceItems(requestedItems, liveMenu) {
   if (!Array.isArray(requestedItems) || requestedItems.length === 0 || requestedItems.length > 50) {
@@ -409,74 +731,118 @@ function validateAndPriceItems(requestedItems, liveMenu) {
     }
   }
 
-  const verifiedItems = [];
-  let computedTotal = 0;
+  const verified = [];
+  let total = 0;
 
   for (const reqItem of requestedItems) {
-    const qty = Math.floor(Number(reqItem.qty) || 0);
-    if (qty < 1 || qty > 50) return { error: `Invalid quantity for ${reqItem.name || "item"}.` };
-
-    const catalogItem = (reqItem.itemId && index.get(reqItem.itemId)) || index.get(String(reqItem.name || "").toLowerCase());
-    if (!catalogItem) {
-      return { error: `Menu item not found: ${reqItem.name || reqItem.itemId || "unknown"}.` };
+    if (!reqItem || typeof reqItem !== "object") {
+      return { error: "Invalid item in order. Please re-select your items." };
     }
-    if (catalogItem.available === false) {
-      return { error: `"${catalogItem.name}" is currently Sold Out.` };
+    const lookupKey = reqItem.itemId || String(reqItem.name || "").toLowerCase();
+    const menuItem = index.get(lookupKey);
+    if (!menuItem) {
+      return { error: `Menu item not found: "${sanitizeText(reqItem.name || reqItem.itemId, 60)}". Please re-select the item and portion.` };
     }
-    const minQty = Number(catalogItem.moq) || 1;
-    if (qty < minQty) {
-      return { error: `"${catalogItem.name}" requires a minimum quantity of ${minQty}.` };
+    if (menuItem.available === false) {
+      return { error: `${menuItem.name} is currently unavailable.` };
     }
-    const variant = (catalogItem.variants || []).find(v => v.label === reqItem.variantLabel) || (catalogItem.variants && catalogItem.variants[0]);
+    const requestedLabel = sanitizeText(reqItem.variantLabel || reqItem.label, 40);
+    if (!requestedLabel) {
+      return { error: `Missing portion for ${menuItem.name}. Please re-select the item and portion.` };
+    }
+    // NEVER silently fall back to variants[0] on unknown variant label!
+    const variant = (menuItem.variants || []).find(v => v.label.toLowerCase() === requestedLabel.toLowerCase());
     if (!variant) {
-      return { error: `Invalid portion/variant for "${catalogItem.name}".` };
+      return { error: `Portion "${requestedLabel}" is not available for ${menuItem.name}. Please re-select the item and portion.` };
     }
-    const unitPrice = Number(variant.price);
-    const lineTotal = unitPrice * qty;
-    computedTotal += lineTotal;
-    verifiedItems.push({
-      itemId: catalogItem.id,
-      name: catalogItem.name,
+    const qty = Number(reqItem.qty);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 100) {
+      return { error: `Invalid quantity for ${menuItem.name}.` };
+    }
+    const moq = Number(menuItem.moq) || 1;
+    if (qty < moq) {
+      return { error: `Minimum order quantity for ${menuItem.name} is ${moq}.` };
+    }
+    const lineTotal = variant.price * qty;
+    total += lineTotal;
+    verified.push({
+      itemId: menuItem.id,
+      name: menuItem.name,
       variantLabel: variant.label,
-      price: unitPrice,
+      label: variant.label,
+      price: variant.price,
       qty,
       lineTotal
     });
   }
-  return { items: verifiedItems, total: computedTotal };
+
+  return { items: verified, total };
 }
 
+function hashOrderPayload(payload) {
+  return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+}
 
-async function sendCustomerWhatsAppAuto(order, req) {
-  const token = process.env.WHATSAPP_TOKEN || "";
-  const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID || "";
-  if (!token || !phoneId || !order || !order.customerPhone) return { sent: false, reason: "not_configured" };
-  const to = "91" + normalizePhone(order.customerPhone);
-  const proto = (req && req.headers && req.headers["x-forwarded-proto"]) || "https";
-  const host = (req && req.headers && req.headers.host) || "";
-  const origin = (req && req.headers && req.headers.origin) || (host ? `${proto}://${host}` : "https://suviscrazykitchen-5m3347srr-samyakjn011-5929.vercel.app");
-  const itemsText = (order.items || []).map(i => `• ${i.name} (${i.variantLabel}) × ${i.qty} = ₹${i.lineTotal}`).join("\n");
-  const msg = `Hello ${order.customerName},\nYour order at *Suvi's Crazy Kitchen* has been placed successfully!\n\n*Order ID:* #${order.id}\n${itemsText}\n\n*Total Amount:* ₹${order.total}\n*Order Status:* ${order.orderStatus}\n*Payment Status:* ${order.paymentStatus}\n${order.pickupDate || order.pickupTime ? `*Preferred Pickup Slot:* ${order.pickupDate || ""} ${order.pickupTime || ""}\n` : ""}\nTrack your order anytime using your mobile number:\n${order.trackingToken ? `${origin}/#/track-order?t=${encodeURIComponent(order.trackingToken)}` : `${origin}/#/track-order`}\n\nThank you for ordering from Suvi's Crazy Kitchen, Wakad, Pune.`;
-  try {
-    const resp = await fetch(`https://graph.facebook.com/v20.0/${phoneId}/messages`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        messaging_product: "whatsapp",
-        to,
-        type: "text",
-        text: { body: msg }
-      })
-    });
-    return { sent: resp.ok, status: resp.status };
-  } catch (err) {
-    return { sent: false, error: err.message };
+// ==================== PER-RECORD REDIS DATA ACCESS ====================
+
+async function listAllOrders(cfg) {
+  const ids = await redisCmd(cfg, ["ZREVRANGE", KEYS.ordersIdx, "0", "-1"]);
+  if (!Array.isArray(ids) || !ids.length) return [];
+  const raws = await redisCmd(cfg, ["MGET", ...ids.map(id => KEYS.orderPrefix + id)]);
+  const out = [];
+  for (let i = 0; i < ids.length; i++) {
+    const raw = Array.isArray(raws) ? raws[i] : null;
+    if (!raw) continue;
+    try {
+      out.push(normalizeOrder(typeof raw === "string" ? JSON.parse(raw) : raw));
+    } catch (err) {
+      throw new Error(`Corrupted order JSON for "${ids[i]}": ${err.message}`);
+    }
   }
+  return out;
 }
 
-function sanitizeText(val, maxLen) {
-  return String(val || "").replace(/[<>]/g, "").trim().slice(0, maxLen);
+async function listAllEnquiries(cfg) {
+  const ids = await redisCmd(cfg, ["ZREVRANGE", KEYS.enquiriesIdx, "0", "-1"]);
+  if (!Array.isArray(ids) || !ids.length) return [];
+  const raws = await redisCmd(cfg, ["MGET", ...ids.map(id => KEYS.enquiryPrefix + id)]);
+  const out = [];
+  for (let i = 0; i < ids.length; i++) {
+    const raw = Array.isArray(raws) ? raws[i] : null;
+    if (!raw) continue;
+    try {
+      out.push(typeof raw === "string" ? JSON.parse(raw) : raw);
+    } catch (err) {
+      throw new Error(`Corrupted enquiry JSON for "${ids[i]}": ${err.message}`);
+    }
+  }
+  return out;
 }
+
+async function findOrderByToken(cfg, token) {
+  const orderId = await redisCmd(cfg, ["GET", KEYS.orderTokPrefix + token]);
+  if (!orderId) return null;
+  const res = await readStrictJson(redisCmd, cfg, KEYS.orderPrefix + String(orderId));
+  if (!res.exists || !res.value) return null;
+  const ord = normalizeOrder(res.value);
+  if (!ord.trackingToken || !safeEqual(ord.trackingToken, token)) return null;
+  return ord;
+}
+
+async function findLatestActiveOrderByPhone(cfg, phone10) {
+  const ids = await redisCmd(cfg, ["ZREVRANGE", `${KEYS.phonePrefix}${phone10}:orders`, "0", "25"]);
+  if (!Array.isArray(ids) || !ids.length) return null;
+  const raws = await redisCmd(cfg, ["MGET", ...ids.map(id => KEYS.orderPrefix + id)]);
+  for (let i = 0; i < ids.length; i++) {
+    const raw = Array.isArray(raws) ? raws[i] : null;
+    if (!raw) continue;
+    const ord = normalizeOrder(typeof raw === "string" ? JSON.parse(raw) : raw);
+    if (ACTIVE_ORDER_STATUSES.includes(ord.orderStatus)) return ord;
+  }
+  return null;
+}
+
+// ==================== MAIN REQUEST HANDLER ====================
 
 module.exports = async function handler(req, res) {
   setSecurityHeaders(req, res);
@@ -485,75 +851,93 @@ module.exports = async function handler(req, res) {
 
   const cfg = getRedisConfig();
   if (!cfg.configured) {
-    return res.status(200).json({
-      ok: true,
+    return res.status(503).json({
+      ok: false,
       connected: false,
-      message: "Cloud database not connected yet. Connect Upstash Redis in Vercel Storage."
+      error: "Database is not configured. Connect Upstash Redis in Vercel Storage."
     });
   }
 
   const ip = getClientIp(req);
 
   try {
+    // ==================== GET ====================
     if (req.method === "GET") {
-      const qType = (req.query && req.query.type) || "public";
-      if (qType === "admin_session") {
-        const authState = await getAuthState(cfg);
-        const authed = verifySessionCookie(req, cfg);
+      const urlObj = new URL(req.url || "/api/store", "https://localhost");
+      const reqType = urlObj.searchParams.get("type") || "public";
+
+      if (reqType === "admin_session") {
+        const auth = await getAuthState(cfg);
+        const sessCheck = await verifySessionCookie(req, cfg);
         return res.status(200).json({
           ok: true,
           connected: true,
-          authenticated: authed,
-          setupRequired: authState.setupRequired,
-          authMode: authState.mode
+          authenticated: Boolean(sessCheck.ok),
+          sessionMisconfigured: Boolean(sessCheck.misconfigured),
+          setupRequired: Boolean(auth.setupRequired),
+          authMode: auth.mode
         });
       }
-      const [menu, settings, authState] = await Promise.all([
-        getJson(cfg, KEYS.menu, null),
-        getJson(cfg, KEYS.settings, null),
+
+      const [menu, rawSettings, auth] = await Promise.all([
+        getJsonSafe(cfg, KEYS.menu, null),
+        getJsonSafe(cfg, KEYS.settings, null),
         getAuthState(cfg)
       ]);
+
       return res.status(200).json({
         ok: true,
         connected: true,
+        setupRequired: Boolean(auth.setupRequired),
         menu: Array.isArray(menu) && menu.length ? menu : DEFAULT_MENU,
-        settings: sanitizePublicSettings(settings),
-        setupRequired: authState.setupRequired
+        settings: sanitizePublicSettings(rawSettings)
       });
     }
 
+    // ==================== POST ====================
     if (req.method === "POST") {
-      const body = typeof req.body === "string" ? JSON.parse(req.body || "{}") : (req.body || {});
+      let body;
+      if (typeof req.body === "string") {
+        try {
+          body = JSON.parse(req.body || "{}");
+        } catch (_) {
+          return res.status(400).json({ ok: false, error: "Invalid JSON request body." });
+        }
+      } else if (req.body && typeof req.body === "object") {
+        body = req.body;
+      } else {
+        return res.status(400).json({ ok: false, error: "Invalid JSON request body." });
+      }
       const { action } = body;
 
-      // 1. Customer Order Creation (Server-side pricing + idempotency + rate limit)
+      // 1. Customer Order Creation (Atomic Lua: ID reservation + payload-bound idempotency + indexes)
       if (action === "create_order") {
-        const rl = await checkRateLimit(cfg, "order", ip, 12, 900);
+        const rl = await checkGeneralRateLimit(cfg, "order", ip, 20, 900);
         if (!rl.allowed) {
           res.setHeader("Retry-After", "900");
-          return res.status(429).json({ ok: false, error: "Too many order attempts. Please wait a few minutes or message on WhatsApp." });
+          return res.status(429).json({ ok: false, error: "Too many order attempts. Please wait a few minutes or chat on WhatsApp." });
         }
 
-        const idemKey = sanitizeText(body.idempotencyKey, 80);
-        if (idemKey) {
-          const existing = await getJson(cfg, `suvis:idem:${idemKey}`, null);
-          if (existing) {
-            return res.status(200).json({ ok: true, connected: true, duplicate: true, order: normalizeOrder(existing) });
-          }
-        }
-
-        const settings = sanitizePublicSettings(await getJson(cfg, KEYS.settings, null));
+        const settings = sanitizePublicSettings(await getJsonSafe(cfg, KEYS.settings, null));
         if (settings.isOpen === false) {
-          return res.status(400).json({ ok: false, error: "Kitchen is currently paused for new pre-orders. Please contact Namrata on WhatsApp." });
+          return res.status(400).json({ ok: false, error: "Kitchen is currently paused for new pre-orders. Please message Namrata on WhatsApp." });
         }
 
         const rawOrder = body.order || {};
         const customerName = sanitizeText(rawOrder.customerName, 120);
         const phone10 = normalizePhone(rawOrder.customerPhone);
-        const address = sanitizeText(rawOrder.address, 300);
-        if (!customerName || phone10.length !== 10 || address.length < 5) {
-          return res.status(400).json({ ok: false, error: "Please provide a valid name, 10-digit mobile number, and full Wakad/Pune address." });
+        const fulfilmentType = rawOrder.fulfilmentType === "pickup" ? "pickup" : "delivery";
+        const rawAddr = sanitizeText(rawOrder.address, 300);
+
+        if (!customerName || phone10.length !== 10) {
+          return res.status(400).json({ ok: false, error: "Please provide a valid name and 10-digit mobile number." });
         }
+        if (fulfilmentType === "delivery" && rawAddr.length < 5) {
+          return res.status(400).json({ ok: false, error: "Full delivery address is required for Delivery orders." });
+        }
+        const address = fulfilmentType === "pickup"
+          ? (rawAddr || `Self Pickup — ${KITCHEN_PICKUP_ADDRESS}`)
+          : rawAddr;
 
         const nowClock = (process.env.NODE_ENV === "test" && body._testNowIso) ? new Date(body._testNowIso) : new Date();
         const slotCheck = validatePickupSlot(rawOrder.pickupDate, rawOrder.pickupTime, settings, nowClock);
@@ -561,14 +945,13 @@ module.exports = async function handler(req, res) {
           return res.status(400).json({ ok: false, error: slotCheck.error });
         }
 
-        const liveMenu = await getJson(cfg, KEYS.menu, null);
+        const liveMenu = await getJsonSafe(cfg, KEYS.menu, null);
         const priced = validateAndPriceItems(rawOrder.items, liveMenu);
         if (priced.error) {
           return res.status(400).json({ ok: false, error: priced.error });
         }
 
         const paymentMethod = (rawOrder.paymentMethod === "cod" || rawOrder.paymentMethod === "later") ? "cod" : "upi";
-        const fulfilmentType = rawOrder.fulfilmentType === "pickup" ? "pickup" : "delivery";
         const upiRef = sanitizeText(rawOrder.upiRef, 40).replace(/[^a-zA-Z0-9-]/g, "");
         if (upiRef && (upiRef.length < 6 || upiRef.length > 35)) {
           return res.status(400).json({ ok: false, error: "UPI Reference / UTR must be 6 to 35 alphanumeric characters." });
@@ -578,102 +961,160 @@ module.exports = async function handler(req, res) {
           ? "Pay on Confirmation"
           : (upiRef ? "Pending Verification" : "Awaiting Payment");
 
-        const orderId = "SCK-" + crypto.randomInt(100000, 999999);
-        const trackingToken = generateTrackingToken();
-        const nowIso = nowClock.toISOString();
-        const displayTime = nowClock.toLocaleString("en-IN", {
-          timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit"
-        });
+        const note = sanitizeText(rawOrder.note, 300);
+        const isJain = Boolean(rawOrder.isJain);
+        const idemKey = sanitizeText(body.idempotencyKey, 80);
 
-        const cleanOrder = {
-          id: orderId,
-          trackingToken,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          time: displayTime,
+        // Bind idempotency key strictly to the submitted payload so a different payload NEVER receives a previous private order
+        const payloadHash = hashOrderPayload({
           customerName,
           customerPhone: phone10,
           address,
+          fulfilmentType,
           pickupDate: slotCheck.pickupDate,
           pickupTime: slotCheck.pickupTime,
-          note: sanitizeText(rawOrder.note, 300),
-          isJain: Boolean(rawOrder.isJain),
+          note,
+          isJain,
           paymentMethod,
           upiRef,
-          paymentStatus,
-          paymentVerifiedAt: null,
-          fulfilmentType,
-          fulfilledAt: null,
-          fulfilledAtIst: "",
-          orderStatus: "Pending",
-          status: "Pending",
-          kitchenNote: "",
-          items: priced.items,
-          total: priced.total
-        };
+          items: priced.items.map(i => ({ id: i.itemId, v: i.variantLabel, q: i.qty }))
+        });
 
-        const orders = await getJson(cfg, KEYS.orders, []);
-        orders.unshift(cleanOrder);
-        await setJson(cfg, KEYS.orders, orders.slice(0, 1000));
-        if (idemKey) await setJson(cfg, `suvis:idem:${idemKey}`, cleanOrder, 86400);
+        const nowIso = nowClock.toISOString();
+        const scoreMs = nowClock.getTime();
+        const displayTime = nowClock.toLocaleString("en-IN", {
+          timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric",
+          hour: "numeric", minute: "2-digit", hour12: true
+        });
 
-        const waNotify = await sendCustomerWhatsAppAuto(cleanOrder, req);
-        return res.status(200).json({ ok: true, connected: true, order: cleanOrder, whatsappAutoSent: Boolean(waNotify.sent) });
+        // Support test-only forced ID collision check
+        const forcedIds = (process.env.NODE_ENV === "test" && Array.isArray(body._testForceOrderIds))
+          ? [...body._testForceOrderIds]
+          : [];
+
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const orderId = forcedIds.length ? String(forcedIds.shift()) : ("SCK-" + crypto.randomInt(100000, 999999));
+          const trackingToken = crypto.randomBytes(24).toString("base64url");
+          const cleanOrder = {
+            id: orderId,
+            trackingToken,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            time: displayTime,
+            customerName,
+            customerPhone: phone10,
+            address,
+            fulfilmentType,
+            fulfilledAt: null,
+            fulfilledAtIst: "",
+            pickupDate: slotCheck.pickupDate,
+            pickupTime: slotCheck.pickupTime,
+            note,
+            isJain,
+            paymentMethod,
+            upiRef,
+            paymentStatus,
+            paymentVerifiedAt: null,
+            orderStatus: "Pending",
+            status: "Pending",
+            kitchenNote: "",
+            items: priced.items,
+            total: priced.total
+          };
+
+          const luaRes = await redisEval(
+            cfg,
+            LUA_CREATE_ORDER,
+            [
+              idemKey ? (KEYS.idemPrefix + idemKey) : "",
+              KEYS.orderPrefix + orderId,
+              KEYS.ordersIdx,
+              KEYS.orderTokPrefix + trackingToken,
+              `${KEYS.phonePrefix}${phone10}:orders`,
+              KEYS.deletedOrders
+            ],
+            [payloadHash, orderId, JSON.stringify(cleanOrder), scoreMs, 86400]
+          );
+
+          const statusTag = Array.isArray(luaRes) ? luaRes[0] : "";
+          if (statusTag === "id_collision") continue;
+          if (statusTag === "idem_conflict") {
+            return res.status(409).json({
+              ok: false,
+              error: "This submission key was already used for a different order. Please refresh your order bag and try again."
+            });
+          }
+          if (statusTag === "duplicate") {
+            const existingOrd = normalizeOrder(JSON.parse(luaRes[1]));
+            return res.status(200).json({
+              ok: true,
+              connected: true,
+              duplicate: true,
+              order: existingOrd,
+              privateTrackUrl: `${getValidatedSiteUrl()}/track-order?t=${encodeURIComponent(existingOrd.trackingToken)}`
+            });
+          }
+          if (statusTag === "created") {
+            return res.status(200).json({
+              ok: true,
+              connected: true,
+              order: cleanOrder,
+              privateTrackUrl: `${getValidatedSiteUrl()}/track-order?t=${encodeURIComponent(cleanOrder.trackingToken)}`
+            });
+          }
+        }
+        return res.status(503).json({ ok: false, error: "Could not allocate a unique order ID. Please retry." });
       }
 
-      // 2. Customer Submit/Update UTR for Existing Order (Via Private Tracking Token; NEVER auto-verifies)
+      // 2. Customer UTR Submission (STRICTLY via private tracking token ONLY; atomic Lua merge)
       if (action === "submit_utr") {
-        const rl = await checkRateLimit(cfg, "utr", ip, 15, 900);
+        const rl = await checkGeneralRateLimit(cfg, "utr", ip, 15, 900);
         if (!rl.allowed) return res.status(429).json({ ok: false, error: "Too many requests. Please try again later." });
 
         const token = sanitizeText(body.token, 120);
-        const orderId = sanitizeText(body.orderId, 30).toUpperCase();
-        const phoneLast4 = normalizePhone(body.phoneLast4).slice(-4);
         const upiRef = sanitizeText(body.upiRef, 40).replace(/[^a-zA-Z0-9-]/g, "");
+        if (!token || token.length < 16) {
+          return res.status(400).json({ ok: false, error: "A valid private tracking token is required to submit a UPI UTR." });
+        }
         if (upiRef.length < 6 || upiRef.length > 35) {
           return res.status(400).json({ ok: false, error: "UPI Reference / UTR must be 6 to 35 alphanumeric characters." });
         }
 
-        const orders = await getJson(cfg, KEYS.orders, []);
-        let idx = -1;
-        if (token && token.length >= 16) {
-          idx = orders.findIndex(o => o.trackingToken && safeEqual(o.trackingToken, token));
-        } else if (orderId && phoneLast4.length === 4) {
-          idx = orders.findIndex(o => String(o.id || "").toUpperCase() === orderId && normalizePhone(o.customerPhone).endsWith(phoneLast4));
-        } else {
-          return res.status(400).json({ ok: false, error: "Valid private tracking token is required to submit UTR." });
-        }
-        if (idx === -1) return res.status(404).json({ ok: false, error: "Order not found." });
+        const ord = await findOrderByToken(cfg, token);
+        if (!ord) return res.status(404).json({ ok: false, error: "Order not found for this private tracking link." });
 
-        const ord = normalizeOrder(orders[idx]);
-        if (ord.paymentStatus === "Verified") {
-          return res.status(200).json({ ok: true, connected: true, message: "Payment is already verified.", orderStatus: ord.orderStatus, paymentStatus: ord.paymentStatus });
-        }
-        ord.upiRef = upiRef;
-        ord.paymentStatus = "Pending Verification";
-        ord.updatedAt = new Date().toISOString();
-        orders[idx] = ord;
-        await setJson(cfg, KEYS.orders, orders);
-        return res.status(200).json({ ok: true, connected: true, orderStatus: ord.orderStatus, paymentStatus: ord.paymentStatus });
+        const luaRes = await redisEval(
+          cfg,
+          LUA_PATCH_ORDER_UTR,
+          [KEYS.orderPrefix + ord.id],
+          [upiRef, new Date().toISOString()]
+        );
+        const tag = Array.isArray(luaRes) ? luaRes[0] : "";
+        if (tag === "not_found") return res.status(404).json({ ok: false, error: "Order not found." });
+        if (tag === "corrupt") return res.status(500).json({ ok: false, error: "Stored order data is unreadable." });
+        const updatedOrd = normalizeOrder(JSON.parse(luaRes[1]));
+        return res.status(200).json({
+          ok: true,
+          connected: true,
+          orderStatus: updatedOrd.orderStatus,
+          paymentStatus: updatedOrd.paymentStatus,
+          paymentLabel: getReceiptPaymentLabel(updatedOrd.paymentStatus)
+        });
       }
 
-      // 3A. Private One-Tap Order Tracking (By Unguessable Private Token — Strictly Scoped to That Single Order)
+      // 3A. Private One-Tap Order Tracking (Scoped strictly to the single order matching private token)
       if (action === "track_private") {
-        const rl = await checkRateLimit(cfg, "track_priv", ip, 40, 900);
+        const rl = await checkGeneralRateLimit(cfg, "track_priv", ip, 40, 900);
         if (!rl.allowed) return res.status(429).json({ ok: false, error: "Too many tracking requests. Please wait a few minutes." });
 
         const token = sanitizeText(body.token, 120);
         if (!token || token.length < 16) {
-          return res.status(400).json({ ok: false, error: "Invalid tracking link." });
+          return res.status(400).json({ ok: false, error: "Invalid private tracking link." });
         }
 
-        const orders = await getJson(cfg, KEYS.orders, []);
-        const found = orders.find(o => o.trackingToken && safeEqual(o.trackingToken, token));
-        if (!found) {
-          return res.status(404).json({ ok: false, error: "Order not found for this private tracking link." });
-        }
+        const ord = await findOrderByToken(cfg, token);
+        if (!ord) return res.status(404).json({ ok: false, error: "Order not found for this private tracking link." });
 
-        const ord = normalizeOrder(found);
         const eligible = isReceiptEligible(ord);
         return res.status(200).json({
           ok: true,
@@ -701,9 +1142,9 @@ module.exports = async function handler(req, res) {
         });
       }
 
-      // 3A-ii. Fulfilment-Gated Final Receipt Endpoint (Enforces Delivered/Picked up on Backend)
+      // 3A-ii. Fulfilment-Gated Final Receipt Endpoint
       if (action === "get_receipt") {
-        const rl = await checkRateLimit(cfg, "receipt", ip, 40, 900);
+        const rl = await checkGeneralRateLimit(cfg, "receipt", ip, 40, 900);
         if (!rl.allowed) return res.status(429).json({ ok: false, error: "Too many receipt requests. Please wait a few minutes." });
 
         const token = sanitizeText(body.token, 120);
@@ -711,13 +1152,9 @@ module.exports = async function handler(req, res) {
           return res.status(400).json({ ok: false, error: "Invalid private tracking link." });
         }
 
-        const orders = await getJson(cfg, KEYS.orders, []);
-        const found = orders.find(o => o.trackingToken && safeEqual(o.trackingToken, token));
-        if (!found) {
-          return res.status(404).json({ ok: false, error: "Order not found." });
-        }
+        const ord = await findOrderByToken(cfg, token);
+        if (!ord) return res.status(404).json({ ok: false, error: "Order not found." });
 
-        const ord = normalizeOrder(found);
         if (!isReceiptEligible(ord)) {
           return res.status(403).json({
             ok: false,
@@ -737,9 +1174,9 @@ module.exports = async function handler(req, res) {
         });
       }
 
-      // 3B. Public Mobile-Only Basic Tracking (STRICT PRIVACY: Latest Active Order Basic Kitchen Status ONLY!)
+      // 3B. Public Mobile-Only Basic Tracking (STRICT PRIVACY: Latest Active Kitchen Status ONLY!)
       if (action === "track_order") {
-        const rl = await checkRateLimit(cfg, "track", ip, 25, 900);
+        const rl = await checkGeneralRateLimit(cfg, "track", ip, 25, 900);
         if (!rl.allowed) return res.status(429).json({ ok: false, error: "Too many tracking requests. Please wait a few minutes." });
 
         const phoneFull = normalizePhone(body.phone || body.customerPhone);
@@ -747,17 +1184,13 @@ module.exports = async function handler(req, res) {
           return res.status(400).json({ ok: false, error: "Please enter a valid 10-digit mobile number." });
         }
 
-        const orders = await getJson(cfg, KEYS.orders, []);
-        const latestActive = orders
-          .map(normalizeOrder)
-          .find(o => normalizePhone(o.customerPhone) === phoneFull && ACTIVE_ORDER_STATUSES.includes(o.orderStatus));
-
+        const latestActive = await findLatestActiveOrderByPhone(cfg, phoneFull);
         if (!latestActive) {
           return res.status(200).json({
             ok: true,
             connected: true,
             found: false,
-            message: "Is number par koi active order nahi mila."
+            message: "No active order was found for this mobile number."
           });
         }
 
@@ -773,119 +1206,136 @@ module.exports = async function handler(req, res) {
         });
       }
 
+      // 4. Customer Party Enquiry (Atomic per-record Redis storage; zero 400 cap)
       if (action === "create_enquiry") {
-        const rl = await checkRateLimit(cfg, "enquiry", ip, 10, 900);
-        if (!rl.allowed) return res.status(429).json({ ok: false, error: "Too many enquiries. Please WhatsApp us directly." });
+        const rl = await checkGeneralRateLimit(cfg, "enquiry", ip, 10, 900);
+        if (!rl.allowed) return res.status(429).json({ ok: false, error: "Too many enquiries. Please message us on WhatsApp." });
 
-        const enq = body.enquiry || {};
-        const name = sanitizeText(enq.name, 120);
-        const phone = normalizePhone(enq.phone);
-        if (!name || phone.length < 10) {
-          return res.status(400).json({ ok: false, error: "Valid name and 10-digit phone number required." });
+        const raw = body.enquiry || {};
+        const name = sanitizeText(raw.name, 120);
+        const phone = normalizePhone(raw.phone);
+        if (!name || phone.length !== 10) {
+          return res.status(400).json({ ok: false, error: "Valid name and 10-digit mobile number are required." });
         }
-        const enquiries = await getJson(cfg, KEYS.enquiries, []);
-        enquiries.unshift({
-          id: "ENQ-" + crypto.randomInt(10000, 99999),
-          name,
-          phone,
-          occasion: sanitizeText(enq.occasion, 80),
-          guests: sanitizeText(enq.guests, 40),
-          eventDate: sanitizeText(enq.eventDate, 30),
-          dishes: sanitizeText(enq.dishes, 300),
-          status: "New",
-          time: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })
-        });
-        await setJson(cfg, KEYS.enquiries, enquiries.slice(0, 400));
-        return res.status(200).json({ ok: true, connected: true });
+
+        const now = new Date();
+        for (let attempt = 0; attempt < 6; attempt++) {
+          const id = "PE-" + crypto.randomInt(10000, 99999);
+          const cleanEnq = {
+            id,
+            createdAt: now.toISOString(),
+            updatedAt: now.toISOString(),
+            time: now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }),
+            name,
+            phone,
+            occasion: sanitizeText(raw.occasion, 80) || "Society Party",
+            guests: sanitizeText(raw.guests, 40) || "To be discussed",
+            dishes: sanitizeText(raw.dishes, 400) || "Mixed Menu",
+            status: "New"
+          };
+          const luaRes = await redisEval(
+            cfg,
+            LUA_CREATE_ENQUIRY,
+            [KEYS.enquiryPrefix + id, KEYS.enquiriesIdx],
+            [id, JSON.stringify(cleanEnq), now.getTime()]
+          );
+          if (Array.isArray(luaRes) && luaRes[0] === "created") {
+            return res.status(200).json({ ok: true, connected: true, enquiry: cleanEnq });
+          }
+        }
+        return res.status(503).json({ ok: false, error: "Could not save enquiry. Please retry." });
       }
 
-      // 5. First-Time Admin Passcode Setup (only when ADMIN_PASSCODE env var is unset and no hash exists)
+      // 5. Owner-Authorised First-Time Admin Passcode Setup (Requires ADMIN_SETUP_TOKEN env var + 10+ char passcode)
       if (action === "admin_setup") {
-        const rl = await checkRateLimit(cfg, "auth", ip, 5, 900);
-        if (!rl.allowed) return res.status(429).json({ ok: false, error: "Too many attempts. Try again in 15 minutes." });
+        if (!getStrictSessionSecret()) {
+          return res.status(503).json({ ok: false, error: `Server auth misconfigured: SESSION_SECRET (${MIN_SESSION_SECRET_LEN}+ chars) is required.` });
+        }
+        const setupTokenEnv = String(process.env.ADMIN_SETUP_TOKEN || "").trim();
+        if (setupTokenEnv.length < 16) {
+          return res.status(403).json({ ok: false, error: "First-time setup is locked. Set ADMIN_PASSCODE (recommended) or ADMIN_SETUP_TOKEN in Vercel Environment Variables." });
+        }
+        const suppliedToken = String(body.setupToken || "").trim();
+        if (!safeEqual(suppliedToken, setupTokenEnv)) {
+          return res.status(403).json({ ok: false, error: "Invalid setup authorization token." });
+        }
 
-        const authState = await getAuthState(cfg);
-        if (!authState.setupRequired) {
+        const auth = await getAuthState(cfg);
+        if (!auth.setupRequired) {
           return res.status(403).json({ ok: false, error: "Admin passcode is already configured." });
         }
-        const newPass = String(body.passcode || "").trim();
-        if (newPass.length < 6 || newPass.length > 64) {
-          return res.status(400).json({ ok: false, error: "Passcode must be at least 6 characters long." });
+        const passcode = String(body.passcode || "").trim();
+        if (passcode.length < MIN_PASSCODE_LEN || passcode.length > 64) {
+          return res.status(400).json({ ok: false, error: `Passcode must be between ${MIN_PASSCODE_LEN} and 64 characters.` });
         }
-        const hashed = hashPasscode(newPass);
+        const hashed = hashPasscode(passcode);
         await setJson(cfg, KEYS.auth, { ...hashed, updatedAt: new Date().toISOString() });
-        setSessionCookie(req, res, signSession(cfg));
-        const [orders, enquiries, menu, settings] = await Promise.all([
-          getJson(cfg, KEYS.orders, []),
-          getJson(cfg, KEYS.enquiries, []),
-          getJson(cfg, KEYS.menu, null),
-          getJson(cfg, KEYS.settings, null)
-        ]);
-        return res.status(200).json({
-          ok: true,
-          connected: true,
-          orders: orders.map(normalizeOrder),
-          enquiries,
-          menu: Array.isArray(menu) && menu.length ? menu : DEFAULT_MENU,
-          settings: sanitizePublicSettings(settings)
-        });
+        const token = await signSession(cfg);
+        setSessionCookie(req, res, token);
+        return res.status(200).json({ ok: true, connected: true, authenticated: true });
       }
 
-      // 6. Admin Login (Rate-limited, timing-safe, sets HttpOnly cookie)
+      // 6. Admin Login (Failed-only atomic rate limiter + strict 32-char SESSION_SECRET + reset on success)
       if (action === "admin_login") {
-        const rl = await checkRateLimit(cfg, "auth", ip, 5, 900);
-        if (!rl.allowed) {
-          res.setHeader("Retry-After", "900");
-          return res.status(429).json({ ok: false, error: "Too many login attempts. Please wait 15 minutes." });
+        if (!getStrictSessionSecret()) {
+          return res.status(503).json({ ok: false, error: `Server auth misconfigured: SESSION_SECRET (${MIN_SESSION_SECRET_LEN}+ chars) is required.` });
+        }
+        const lock = await checkLoginLockout(cfg, ip);
+        if (lock.locked) {
+          res.setHeader("Retry-After", String(lock.retryAfter));
+          return res.status(429).json({ ok: false, error: "Too many failed login attempts. Please wait 15 minutes before trying again." });
         }
 
-        const check = await verifyPasscode(cfg, body.passcode || body.pin);
-        if (check.setupRequired) {
-          return res.status(400).json({ ok: false, setupRequired: true, error: "Please set your initial Admin passcode first." });
+        const result = await verifyPasscode(cfg, body.passcode);
+        if (result.error) {
+          return res.status(503).json({ ok: false, error: result.error });
         }
-        if (!check.ok) {
-          return res.status(401).json({ ok: false, connected: true, error: "Invalid Admin passcode." });
+        if (result.setupRequired) {
+          return res.status(403).json({ ok: false, setupRequired: true, error: "Admin passcode not configured yet. Set ADMIN_PASSCODE in Vercel or complete owner-authorised setup." });
+        }
+        if (!result.ok) {
+          await recordLoginFailure(cfg, ip);
+          return res.status(401).json({ ok: false, error: "Invalid admin passcode." });
         }
 
-        setSessionCookie(req, res, signSession(cfg));
-        const [orders, enquiries, menu, settings] = await Promise.all([
-          getJson(cfg, KEYS.orders, []),
-          getJson(cfg, KEYS.enquiries, []),
-          getJson(cfg, KEYS.menu, null),
-          getJson(cfg, KEYS.settings, null)
-        ]);
-        return res.status(200).json({
-          ok: true,
-          connected: true,
-          orders: orders.map(normalizeOrder),
-          enquiries,
-          menu: Array.isArray(menu) && menu.length ? menu : DEFAULT_MENU,
-          settings: sanitizePublicSettings(settings)
-        });
+        // Reset this IP's failure counter on successful login
+        await resetLoginFailure(cfg, ip);
+        const token = await signSession(cfg);
+        setSessionCookie(req, res, token);
+        return res.status(200).json({ ok: true, connected: true, authenticated: true, authMode: result.mode });
       }
 
-      // 7. Admin Logout
+      // 7. Admin Logout (Server-side session revocation!)
       if (action === "admin_logout") {
+        const decoded = decodeSessionCookie(req);
+        if (decoded.ok && decoded.session && decoded.session.sid) {
+          const remainingSec = Math.max(60, Math.ceil((Number(decoded.session.exp) - Date.now()) / 1000));
+          await redisCmd(cfg, ["SET", KEYS.revokedPrefix + decoded.session.sid, "1", "EX", String(remainingSec)]);
+        }
         clearSessionCookie(req, res);
-        return res.status(200).json({ ok: true, connected: true });
+        return res.status(200).json({ ok: true, connected: true, authenticated: false });
       }
 
-      // === ALL ROUTES BELOW REQUIRE VALID SIGNED HttpOnly ADMIN SESSION COOKIE ===
-      if (!verifySessionCookie(req, cfg)) {
-        return res.status(401).json({ ok: false, connected: true, error: "Unauthorized. Please log in to Admin Portal." });
+      // ==================== PROTECTED ADMIN ROUTES ====================
+      const sessCheck = await verifySessionCookie(req, cfg);
+      if (sessCheck.misconfigured) {
+        return res.status(503).json({ ok: false, error: `Server auth misconfigured: SESSION_SECRET (${MIN_SESSION_SECRET_LEN}+ chars) is required.` });
+      }
+      if (!sessCheck.ok) {
+        return res.status(401).json({ ok: false, error: "Unauthorized. Please sign in to the Kitchen Admin Portal." });
       }
 
       if (action === "admin_sync") {
         const [orders, enquiries, menu, settings] = await Promise.all([
-          getJson(cfg, KEYS.orders, []),
-          getJson(cfg, KEYS.enquiries, []),
-          getJson(cfg, KEYS.menu, null),
-          getJson(cfg, KEYS.settings, null)
+          listAllOrders(cfg),
+          listAllEnquiries(cfg),
+          getJsonSafe(cfg, KEYS.menu, null),
+          getJsonSafe(cfg, KEYS.settings, null)
         ]);
         return res.status(200).json({
           ok: true,
           connected: true,
-          orders: orders.map(normalizeOrder),
+          orders,
           enquiries,
           menu: Array.isArray(menu) && menu.length ? menu : DEFAULT_MENU,
           settings: sanitizePublicSettings(settings)
@@ -893,122 +1343,148 @@ module.exports = async function handler(req, res) {
       }
 
       if (action === "update_order") {
-        const orders = await getJson(cfg, KEYS.orders, []);
-        const idx = orders.findIndex(o => o.id === body.orderId);
-        if (idx === -1) return res.status(404).json({ ok: false, error: "Order not found." });
+        const orderId = sanitizeText(body.orderId, 40);
+        if (!orderId) return res.status(400).json({ ok: false, error: "Order ID is required." });
 
-        const ord = normalizeOrder(orders[idx]);
-        if (body.orderStatus && VALID_ORDER_STATUSES.includes(body.orderStatus)) {
-          ord.orderStatus = body.orderStatus;
-          ord.status = body.orderStatus;
-          ord.updatedAt = new Date().toISOString();
-          const nowClock = (process.env.NODE_ENV === "test" && body._testNowIso) ? new Date(body._testNowIso) : new Date();
-          if ((body.orderStatus === "Delivered" || body.orderStatus === "Picked up") && !ord.fulfilledAt) {
-            ord.fulfilledAt = nowClock.toISOString();
-            ord.fulfilledAtIst = formatIstTimestamp(nowClock);
+        const nowClock = (process.env.NODE_ENV === "test" && body._testNowIso) ? new Date(body._testNowIso) : new Date();
+        const patch = {
+          nowIso: nowClock.toISOString(),
+          nowIst: formatIstTimestamp(nowClock)
+        };
+        if (body.orderStatus !== undefined) {
+          if (!VALID_ORDER_STATUSES.includes(body.orderStatus)) {
+            return res.status(400).json({ ok: false, error: "Invalid order status." });
           }
+          patch.orderStatus = body.orderStatus;
         }
-        if (body.paymentStatus && VALID_PAYMENT_STATUSES.includes(body.paymentStatus)) {
-          ord.paymentStatus = body.paymentStatus;
-          if (body.paymentStatus === "Verified") ord.paymentVerifiedAt = new Date().toISOString();
+        if (body.paymentStatus !== undefined) {
+          if (!VALID_PAYMENT_STATUSES.includes(body.paymentStatus)) {
+            return res.status(400).json({ ok: false, error: "Invalid payment status." });
+          }
+          patch.paymentStatus = body.paymentStatus;
         }
         if (typeof body.kitchenNote === "string") {
-          ord.kitchenNote = sanitizeText(body.kitchenNote, 200);
+          patch.kitchenNote = sanitizeText(body.kitchenNote, 200);
         }
-        orders[idx] = ord;
-        await setJson(cfg, KEYS.orders, orders);
-        return res.status(200).json({ ok: true, connected: true, order: ord });
+
+        const luaRes = await redisEval(cfg, LUA_PATCH_ORDER_ADMIN, [KEYS.orderPrefix + orderId], [JSON.stringify(patch)]);
+        const tag = Array.isArray(luaRes) ? luaRes[0] : "";
+        if (tag === "not_found") return res.status(404).json({ ok: false, error: "Order not found." });
+        if (tag !== "ok") return res.status(500).json({ ok: false, error: "Could not update order record." });
+        return res.status(200).json({ ok: true, connected: true, order: normalizeOrder(JSON.parse(luaRes[1])) });
       }
 
       if (action === "delete_order") {
-        const orders = await getJson(cfg, KEYS.orders, []);
-        const filtered = orders.filter(o => o.id !== body.orderId);
-        await setJson(cfg, KEYS.orders, filtered);
+        const orderId = sanitizeText(body.orderId, 40);
+        if (!orderId) return res.status(400).json({ ok: false, error: "Order ID is required." });
+        await redisEval(cfg, LUA_DELETE_ORDER, [KEYS.orderPrefix + orderId, KEYS.ordersIdx, KEYS.deletedOrders], [orderId]);
         return res.status(200).json({ ok: true, connected: true });
       }
 
       if (action === "update_enquiry") {
-        const enquiries = await getJson(cfg, KEYS.enquiries, []);
-        const target = enquiries.find((e, idx) => (e.id && e.id === body.enquiryId) || idx === Number(body.enquiryIndex));
-        if (target && body.status) {
-          target.status = sanitizeText(body.status, 30);
-          await setJson(cfg, KEYS.enquiries, enquiries);
-        }
-        return res.status(200).json({ ok: true, connected: true });
+        const enquiryId = sanitizeText(body.enquiryId, 40);
+        const status = body.status === "Handled" ? "Handled" : "New";
+        const luaRes = await redisEval(cfg, LUA_PATCH_ENQUIRY, [KEYS.enquiryPrefix + enquiryId], [status, new Date().toISOString()]);
+        const tag = Array.isArray(luaRes) ? luaRes[0] : "";
+        if (tag === "not_found") return res.status(404).json({ ok: false, error: "Enquiry not found." });
+        if (tag !== "ok") return res.status(500).json({ ok: false, error: "Could not update enquiry." });
+        return res.status(200).json({ ok: true, connected: true, enquiry: JSON.parse(luaRes[1]) });
       }
 
       if (action === "save_menu") {
-        if (!Array.isArray(body.menu) || !body.menu.length) {
-          return res.status(400).json({ ok: false, error: "Invalid menu payload." });
+        const check = validateMenuSchema(body.menu);
+        if (!check.ok) {
+          return res.status(400).json({ ok: false, error: check.error });
         }
-        await setJson(cfg, KEYS.menu, body.menu);
-        return res.status(200).json({ ok: true, connected: true });
+        await setJson(cfg, KEYS.menu, check.menu);
+        return res.status(200).json({ ok: true, connected: true, menu: check.menu });
       }
 
       if (action === "save_settings") {
         if (!body.settings || typeof body.settings !== "object") {
-          return res.status(400).json({ ok: false, error: "Invalid settings payload." });
+          return res.status(400).json({ ok: false, error: "Invalid settings." });
         }
-        const existing = await getJson(cfg, KEYS.settings, {});
-        const clean = {
-          ...DEFAULT_SETTINGS,
-          ...existing,
+        const cleanSettings = {
           upiId: sanitizeText(body.settings.upiId, 80) || DEFAULT_SETTINGS.upiId,
           payeeName: sanitizeText(body.settings.payeeName, 80) || DEFAULT_SETTINGS.payeeName,
           whatsappPhone: normalizePhone(body.settings.whatsappPhone).length === 10
             ? "91" + normalizePhone(body.settings.whatsappPhone)
-            : sanitizeText(body.settings.whatsappPhone, 20) || DEFAULT_SETTINGS.whatsappPhone,
-          notice: sanitizeText(body.settings.notice, 200),
+            : DEFAULT_SETTINGS.whatsappPhone,
+          isOpen: body.settings.isOpen !== false,
           businessHours: sanitizeText(body.settings.businessHours, 100) || DEFAULT_SETTINGS.businessHours,
-          holidayNotice: sanitizeText(body.settings.holidayNotice, 200),
+          holidayNotice: sanitizeText(body.settings.holidayNotice, 220),
           preOrderLeadHours: Math.max(1, Math.min(72, Number(body.settings.preOrderLeadHours) || 4)),
-          isOpen: Boolean(body.settings.isOpen)
+          notice: sanitizeText(body.settings.notice, 220) || DEFAULT_SETTINGS.notice
         };
-        delete clean.adminPin;
-        await setJson(cfg, KEYS.settings, clean);
-        return res.status(200).json({ ok: true, connected: true, settings: clean });
+        await setJson(cfg, KEYS.settings, cleanSettings);
+        return res.status(200).json({ ok: true, connected: true, settings: sanitizePublicSettings(cleanSettings) });
       }
 
       if (action === "change_passcode") {
         if (process.env.ADMIN_PASSCODE) {
-          return res.status(400).json({ ok: false, error: "Passcode is managed via Vercel ADMIN_PASSCODE environment variable. Update it in Vercel Project Settings." });
+          return res.status(400).json({ ok: false, error: "Passcode is managed via Vercel ADMIN_PASSCODE environment variable. Update it in Vercel Settings and redeploy." });
         }
-        const newPass = String(body.newPasscode || "").trim();
-        if (newPass.length < 6 || newPass.length > 64) {
-          return res.status(400).json({ ok: false, error: "New passcode must be 6 to 64 characters." });
+        const currentPasscode = String(body.currentPasscode || "").trim();
+        const newPasscode = String(body.newPasscode || "").trim();
+        if (!currentPasscode) {
+          return res.status(400).json({ ok: false, error: "Current admin passcode is required." });
         }
-        const hashed = hashPasscode(newPass);
+        const checkCurrent = await verifyPasscode(cfg, currentPasscode);
+        if (!checkCurrent.ok) {
+          return res.status(401).json({ ok: false, error: "Current admin passcode is incorrect." });
+        }
+        if (newPasscode.length < MIN_PASSCODE_LEN || newPasscode.length > 64) {
+          return res.status(400).json({ ok: false, error: `New passcode must be between ${MIN_PASSCODE_LEN} and 64 characters.` });
+        }
+        const hashed = hashPasscode(newPasscode);
         await setJson(cfg, KEYS.auth, { ...hashed, updatedAt: new Date().toISOString() });
-        return res.status(200).json({ ok: true, connected: true });
+        // Revoke all previous sessions by bumping session version, then issue a fresh session for current admin
+        await bumpSessionVersion(cfg);
+        const freshToken = await signSession(cfg);
+        setSessionCookie(req, res, freshToken);
+        return res.status(200).json({ ok: true, connected: true, sessionsRevoked: true });
+      }
+
+      if (action === "revoke_all_sessions") {
+        const sv = await bumpSessionVersion(cfg);
+        clearSessionCookie(req, res);
+        return res.status(200).json({ ok: true, connected: true, sessionVersion: sv });
+      }
+
+      if (action === "run_migration") {
+        const stopAfter = (process.env.NODE_ENV === "test" && body._testStopAfterOrders) ? Number(body._testStopAfterOrders) : 0;
+        const report = await runLegacyMigration(redisCmd, cfg, { stopAfterOrders: stopAfter });
+        return res.status(200).json({ ok: true, connected: true, report });
       }
 
       if (action === "export_backup") {
         const [orders, enquiries, menu, settings] = await Promise.all([
-          getJson(cfg, KEYS.orders, []),
-          getJson(cfg, KEYS.enquiries, []),
-          getJson(cfg, KEYS.menu, DEFAULT_MENU),
-          getJson(cfg, KEYS.settings, DEFAULT_SETTINGS)
+          listAllOrders(cfg),
+          listAllEnquiries(cfg),
+          getJsonSafe(cfg, KEYS.menu, null),
+          getJsonSafe(cfg, KEYS.settings, null)
         ]);
         return res.status(200).json({
           ok: true,
           connected: true,
           backup: {
             exportedAt: new Date().toISOString(),
-            version: "2.0",
-            orders: orders.map(normalizeOrder),
-            enquiries,
-            menu,
-            settings: sanitizePublicSettings(settings)
+            schemaVersion: 2,
+            counts: { orders: orders.length, enquiries: enquiries.length },
+            settings: sanitizePublicSettings(settings),
+            menu: Array.isArray(menu) && menu.length ? menu : DEFAULT_MENU,
+            orders,
+            enquiries
           }
         });
       }
 
-      return res.status(400).json({ ok: false, error: "Unknown action." });
+      return res.status(400).json({ ok: false, error: `Unknown action: ${sanitizeText(action, 40)}` });
     }
 
     return res.status(405).json({ ok: false, error: "Method not allowed." });
   } catch (err) {
-    console.error("API error:", err);
-    return res.status(500).json({ ok: false, error: "Internal server error." });
+    console.error("Store API Error:", err.message);
+    return res.status(503).json({ ok: false, connected: false, error: "Service temporarily unavailable. Please try again." });
   }
 };
