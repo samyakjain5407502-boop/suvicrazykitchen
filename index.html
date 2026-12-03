@@ -7,23 +7,34 @@
   <meta name="description" content="Suvi's Crazy Kitchen in Wakad, Pune — 100% Pure Veg &amp; Jain homemade North Indian gravies, biryani, Indo-Chinese, street food, pasta, shakes &amp; signature desserts. Pre-orders via Direct UPI or WhatsApp.">
   <meta name="robots" id="metaRobots" content="index, follow">
   <meta name="theme-color" content="#EDDCBE">
-  <link rel="canonical" href="https://suviscrazykitchen-5m3347srr-samyakjn011-5929.vercel.app/">
+  <link rel="canonical" href="https://suviscrazykitchen.vercel.app/">
+  <link rel="icon" type="image/png" sizes="32x32" href="/images/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/images/favicon-16x16.png">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <link rel="apple-touch-icon" sizes="180x180" href="/images/apple-touch-icon.png">
+  <meta property="og:title" content="Suvi’s Crazy Kitchen | Wakad, Pune">
+  <meta property="og:description" content="Pure veg homemade meals · Jain options · Society pre-orders">
+  <meta property="og:image" content="https://suviscrazykitchen.vercel.app/images/og-preview.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Suvi’s Crazy Kitchen logo on a cream background">
+  <meta property="og:url" content="https://suviscrazykitchen.vercel.app/">
   <meta property="og:type" content="website">
   <meta property="og:locale" content="en_IN">
-  <meta property="og:site_name" content="Suvi's Crazy Kitchen">
-  <meta property="og:title" content="Suvi's Crazy Kitchen — Homemade Happiness in Every Bite | Wakad, Pune">
-  <meta property="og:description" content="100% Pure Veg &amp; Jain homemade cloud kitchen in Pristine Prolife Phase 1, Wakad, Pune. Freshly prepared pre-orders &amp; party catering.">
-  <meta property="og:url" content="https://suviscrazykitchen-5m3347srr-samyakjn011-5929.vercel.app/">
-  <meta name="twitter:card" content="summary">
-  <meta name="twitter:title" content="Suvi's Crazy Kitchen — Wakad, Pune">
-  <meta name="twitter:description" content="100% Pure Veg &amp; Jain homemade cloud kitchen in Wakad, Pune. Pre-orders only.">
+  <meta property="og:site_name" content="Suvi’s Crazy Kitchen">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Suvi’s Crazy Kitchen | Wakad, Pune">
+  <meta name="twitter:description" content="Pure veg homemade meals · Jain options · Society pre-orders">
+  <meta name="twitter:image" content="https://suviscrazykitchen.vercel.app/images/og-preview.png">
+  <meta name="twitter:image:alt" content="Suvi’s Crazy Kitchen logo on a cream background">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "FoodEstablishment",
     "name": "Suvi's Crazy Kitchen",
     "description": "100% Pure Veg & Jain homemade cloud kitchen serving freshly prepared North Indian gravies, breads, biryani, Indo-Chinese, street food, pasta, shakes, and specialty desserts on pre-order in Wakad, Pune.",
-    "url": "https://suviscrazykitchen-5m3347srr-samyakjn011-5929.vercel.app/",
+    "url": "https://suviscrazykitchen.vercel.app/",
     "telephone": "+919075312314",
     "servesCuisine": ["Indian", "North Indian", "Vegetarian", "Jain", "Indo-Chinese", "Desserts"],
     "priceRange": "₹₹",
@@ -1379,6 +1390,126 @@
       .hero-feat-sep { display: none; }
       .hero-feat-item { font-size: 0.77rem; }
     }
+
+    /* ==================== MENU-CARD BRANDED FINAL RECEIPT & PRINT CSS ==================== */
+    .br-sheet {
+      position: relative;
+      background: #FAF4E8;
+      color: #2C1810;
+      border: 1px solid rgba(140, 101, 38, 0.28);
+      border-radius: 16px;
+      padding: 2rem 2.2rem 1.85rem;
+      font-family: var(--sans);
+      line-height: 1.55;
+      overflow: hidden;
+    }
+    .br-botanical {
+      position: absolute; top: 8px; right: 10px; width: 108px; height: 130px;
+      opacity: 0.36; pointer-events: none;
+    }
+    .br-header {
+      text-align: center; padding-bottom: 1.1rem;
+      border-bottom: 1.5px solid rgba(140, 101, 38, 0.28);
+    }
+    .br-logo {
+      width: 72px; height: 72px; object-fit: contain; margin: 0 auto 0.5rem; display: block;
+    }
+    .br-title {
+      font-family: var(--serif); font-size: 1.75rem; font-weight: 700;
+      color: #2C1810; margin: 0; line-height: 1.15;
+    }
+    .br-loc {
+      font-size: 0.78rem; letter-spacing: 0.16em; text-transform: uppercase;
+      color: #8C6526; font-weight: 700; margin: 0.25rem 0 0;
+    }
+    .br-subtitle {
+      font-family: var(--serif); font-style: italic; font-size: 0.92rem;
+      color: #5A4234; margin: 0.45rem 0 0;
+    }
+    .br-meta {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 0.85rem 1.6rem;
+      padding: 1.15rem 0; border-bottom: 1px solid rgba(140, 101, 38, 0.25);
+    }
+    .br-meta-label {
+      display: block; font-size: 0.7rem; text-transform: uppercase;
+      letter-spacing: 0.08em; color: #5A4234; font-weight: 700;
+    }
+    .br-meta-val {
+      display: block; font-size: 0.92rem; font-weight: 600; color: #2C1810; margin-top: 2px;
+    }
+    .br-section-head {
+      font-family: var(--serif); font-size: 1.05rem; font-weight: 700;
+      color: #2C1810; margin: 1.2rem 0 0.65rem;
+    }
+    .br-table { width: 100%; border-collapse: collapse; }
+    .br-table th {
+      font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.07em;
+      color: #5A4234; font-weight: 700; padding: 0 0 0.55rem;
+      border-bottom: 1.5px solid #2C1810; text-align: left;
+    }
+    .br-table td {
+      padding: 0.75rem 0; border-bottom: 1px solid rgba(140, 101, 38, 0.22);
+      font-size: 0.92rem; color: #2C1810; vertical-align: top;
+    }
+    .br-table th.num, .br-table td.num {
+      text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap;
+    }
+    .br-dish-name { font-family: var(--serif); font-size: 0.98rem; font-weight: 700; color: #2C1810; }
+    .br-total-block {
+      margin-top: 0.95rem; padding: 0.95rem 0 1.05rem;
+      border-top: 2px solid #2C1810; border-bottom: 1.5px solid rgba(140, 101, 38, 0.28);
+      display: flex; justify-content: space-between; align-items: baseline; gap: 1rem;
+      break-inside: avoid; page-break-inside: avoid;
+    }
+    .br-total-label { font-family: var(--serif); font-size: 1.2rem; font-weight: 700; color: #2C1810; }
+    .br-total-sub { font-size: 0.78rem; color: #5A4234; display: block; margin-top: 2px; }
+    .br-total-amt { font-family: var(--serif); font-size: 1.6rem; font-weight: 700; color: #2C1810; font-variant-numeric: tabular-nums; }
+    .br-notes {
+      margin-top: 0.9rem; padding: 0.65rem 0 0.85rem;
+      border-bottom: 1px solid rgba(140, 101, 38, 0.22);
+      font-size: 0.86rem; color: #5A4234; break-inside: avoid; page-break-inside: avoid;
+    }
+    .br-notes strong { color: #2C1810; }
+    .br-footer {
+      margin-top: 1.5rem; text-align: center; break-inside: avoid; page-break-inside: avoid;
+    }
+    .br-footer-rule { width: 44px; height: 1.5px; background: #8C6526; margin: 0 auto 0.75rem; }
+    .br-footer-thanks {
+      font-family: var(--serif); font-style: italic; font-size: 1rem; color: #2C1810; margin: 0 0 0.3rem;
+    }
+    .br-footer-sub { font-size: 0.76rem; color: #5A4234; margin: 0; }
+
+    @media (max-width: 600px) {
+      .br-sheet { padding: 1.25rem 1.05rem; }
+      .br-meta { grid-template-columns: 1fr; gap: 0.65rem; }
+    }
+
+    @media print {
+      @page { size: A4 portrait; margin: 14mm; }
+      html, body { background: #FFFFFF !important; margin: 0 !important; padding: 0 !important; }
+      header.navbar, footer.site-footer, .holiday-banner, .floating-cart-bar, .wa-fab, .toast,
+      .cart-backdrop, .page-banner, #recentOrderBar, #privateTrackView, #trackOrderForm,
+      #trackResultBox, #waRecoverTrackLink, .no-print, .skip-link {
+        display: none !important;
+      }
+      main.wrap { max-width: 100% !important; padding: 0 !important; margin: 0 !important; }
+      .page-view { display: none !important; }
+      #page-track-order { display: block !important; }
+      .track-card {
+        border: none !important; box-shadow: none !important; background: transparent !important;
+        padding: 0 !important; margin: 0 !important; max-width: 100% !important;
+      }
+      .track-card > p, .track-card > div:last-child { display: none !important; }
+      #brandedReceiptWrap { display: block !important; margin: 0 !important; }
+      .br-sheet {
+        border: none !important; border-radius: 0 !important; padding: 0.4rem 0.2rem !important;
+        background: #FAF4E8 !important; box-shadow: none !important;
+      }
+      .br-table tr, .br-table thead, .br-total-block, .br-notes, .br-footer {
+        break-inside: avoid !important; page-break-inside: avoid !important;
+      }
+      .br-table thead { display: table-header-group; }
+    }
   </style>
 </head>
 <body>
@@ -1763,6 +1894,17 @@
         </form>
         <p style="font-size:0.76rem; color:var(--muted); margin:0.55rem 0 0;">Enter your <strong>10-digit mobile number</strong> to check your current active kitchen status (login, OTP, or order code is not required).</p>
         <div id="trackResultBox" style="margin-top:1.1rem;"></div>
+        <div id="brandedReceiptWrap" style="display:none; margin-top:1.25rem;">
+          <div class="no-print" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.75rem;">
+            <strong style="font-size:0.86rem; color:var(--maroon);">Final Order Receipt</strong>
+            <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+              <button type="button" id="printReceiptBtn" class="btn-primary" style="padding:0.44rem 1rem; font-size:0.82rem;">Print / Save as PDF</button>
+              <button type="button" id="closeReceiptSheetBtn" class="btn-secondary" style="padding:0.44rem 0.85rem; font-size:0.82rem;">Hide Receipt</button>
+            </div>
+          </div>
+          <article id="brandedReceiptSheet" class="br-sheet" aria-label="Suvi’s Crazy Kitchen Final Order Receipt"></article>
+        </div>
+        
 
         <div style="margin-top:1.35rem; padding-top:1rem; border-top:1px dashed var(--line-strong);">
           <div style="font-size:0.82rem; font-weight:700; color:var(--maroon); margin-bottom:0.45rem;">Need your full order details or payment status?</div>
@@ -1883,6 +2025,10 @@
               <label style="font-size:0.76rem; font-weight:700; color:var(--muted);">Mobile / WhatsApp Number *
                 <input id="custPhoneInput" type="tel" placeholder="10-digit mobile number" required style="margin-top:0.2rem;">
               </label>
+              <div style="display:flex; gap:0.45rem; margin-bottom:0.15rem;" role="group" aria-label="Fulfilment type">
+                <button id="fulfilDeliveryBtn" type="button" class="pay-opt-btn active" style="flex:1; padding:0.42rem 0.6rem; font-size:0.78rem;">Delivery</button>
+                <button id="fulfilPickupBtn" type="button" class="pay-opt-btn" style="flex:1; padding:0.42rem 0.6rem; font-size:0.78rem;">Pickup</button>
+              </div>
               <label style="font-size:0.76rem; font-weight:700; color:var(--muted);">Full Delivery / Pickup Address *
                 <textarea id="custAddrInput" rows="2" placeholder="Flat No., Wing, Society & Landmark (e.g., Pristine Prolife Phase 1, Wakad)" required style="margin-top:0.2rem;"></textarea>
               </label>
@@ -2164,6 +2310,7 @@
       cartIsJain: restoredCart.isJain,
       cartNote: restoredCart.note,
       paymentMethod: "upi",
+      fulfilmentType: "delivery",
       adminUnlocked: false,
       setupRequired: false,
       cloudConnected: false,
@@ -2824,7 +2971,7 @@
               </div>
               <label style="font-size:0.7rem; color:var(--muted); display:flex; flex-direction:column; align-items:flex-end; gap:2px;">Order Status
                 <select class="admin-input" style="width:auto; padding:0.35rem 0.6rem; font-size:0.78rem;" data-order-status="${escapeHtml(o.id)}">
-                  ${["Pending", "Confirmed", "Preparing", "Ready for Pickup", "Completed", "Cancelled"].map(st => `<option value="${st}" ${o.orderStatus === st ? "selected" : ""}>${st}</option>`).join("")}
+                  ${["Pending", "Confirmed", "Preparing", "Ready for Pickup", "Picked up", "Delivered", "Cancelled"].map(st => `<option value="${st}" ${o.orderStatus === st ? "selected" : ""}>${st}</option>`).join("")}
                 </select>
               </label>
               <label style="font-size:0.7rem; color:var(--muted); display:flex; flex-direction:column; align-items:flex-end; gap:2px;">Payment Status
@@ -2867,7 +3014,7 @@
               <button type="button" class="btn-sm" data-quick-status="${escapeHtml(o.id)}" data-next-st="Confirmed">Mark Confirmed</button>
               <button type="button" class="btn-sm" data-quick-status="${escapeHtml(o.id)}" data-next-st="Preparing">Start Preparing</button>
               <button type="button" class="btn-sm on" data-quick-status="${escapeHtml(o.id)}" data-next-st="Ready for Pickup">Ready for Pickup</button>
-              <button type="button" class="btn-sm on" data-quick-status="${escapeHtml(o.id)}" data-next-st="Completed">Completed</button>
+              ${o.fulfilmentType === "pickup" ? `<button type="button" class="btn-sm on" data-quick-status="${escapeHtml(o.id)}" data-next-st="Picked up">Mark Picked up</button>` : `<button type="button" class="btn-sm on" data-quick-status="${escapeHtml(o.id)}" data-next-st="Delivered">Mark Delivered</button>`}
             </div>
           </div>
         `).join("");
@@ -3161,6 +3308,14 @@
 
     $("payUpiBtn").addEventListener("click", () => { state.paymentMethod = "upi"; renderCartUI(); });
     $("payLaterBtn").addEventListener("click", () => { state.paymentMethod = "later"; renderCartUI(); });
+    if ($("fulfilDeliveryBtn") && $("fulfilPickupBtn")) {
+      const syncFulfil = () => {
+        $("fulfilDeliveryBtn").classList.toggle("active", state.fulfilmentType === "delivery");
+        $("fulfilPickupBtn").classList.toggle("active", state.fulfilmentType === "pickup");
+      };
+      $("fulfilDeliveryBtn").addEventListener("click", () => { state.fulfilmentType = "delivery"; syncFulfil(); });
+      $("fulfilPickupBtn").addEventListener("click", () => { state.fulfilmentType = "pickup"; syncFulfil(); });
+    }
 
     function copyText(text, okMsg) {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -3230,6 +3385,7 @@
         pickupTime,
         note: $("customNoteInput").value.trim(),
         isJain: $("jainOrderCheckbox").checked,
+        fulfilmentType: state.fulfilmentType || "delivery",
         paymentMethod: payMethod,
         upiRef,
         items: clientItems
@@ -3317,6 +3473,94 @@
       $("waRecoverTrackLink").href = `https://wa.me/${waPhone}?text=${encodeURIComponent(recoverMsg)}`;
     }
 
+    function renderBrandedReceipt(rcpt) {
+      const wrap = $("brandedReceiptWrap");
+      const sheet = $("brandedReceiptSheet");
+      if (!wrap || !sheet || !rcpt) return;
+      const logoImg = document.querySelector(".brand-lockup img");
+      const logoSrc = logoImg ? logoImg.getAttribute("src") : "/images/og-preview.png";
+      const fmtInr = (n) => "₹" + Number(n || 0).toLocaleString("en-IN");
+      const fulfilTimeLabel = rcpt.fulfilmentType === "pickup" ? "Picked Up At (IST)" : "Delivered At (IST)";
+      const hasNotes = Boolean(rcpt.isJain || (rcpt.note && rcpt.note.trim()));
+
+      sheet.innerHTML = `
+        <svg class="br-botanical" viewBox="0 0 140 170" fill="none" aria-hidden="true">
+          <path d="M132 10C106 54 88 94 74 152" stroke="#8A8E68" stroke-width="1.2" stroke-linecap="round"/>
+          <path d="M104 54C120 44 124 26 106 18C94 30 94 44 104 54Z" fill="#B2B58F" fill-opacity="0.32" stroke="#8A8E68" stroke-width="0.9"/>
+          <path d="M92 86C74 78 68 60 84 48C96 60 98 74 92 86Z" fill="#B2B58F" fill-opacity="0.28" stroke="#8A8E68" stroke-width="0.9"/>
+          <path d="M84 118C100 110 106 94 90 84C78 94 76 108 84 118Z" fill="#B2B58F" fill-opacity="0.25" stroke="#8A8E68" stroke-width="0.9"/>
+        </svg>
+        <div class="br-header">
+          <img class="br-logo" src="${logoSrc}" alt="Suvi’s Crazy Kitchen logo">
+          <h2 class="br-title">Suvi’s Crazy Kitchen</h2>
+          <p class="br-loc">Wakad, Pune</p>
+          <p class="br-subtitle">Order Receipt &bull; 100% Pure Veg Homemade Kitchen</p>
+        </div>
+        <div class="br-meta">
+          <div><span class="br-meta-label">Order Reference</span><span class="br-meta-val">#${escapeHtml(rcpt.orderRef)}</span></div>
+          <div><span class="br-meta-label">Order Date</span><span class="br-meta-val">${escapeHtml(rcpt.orderDate)}</span></div>
+          <div><span class="br-meta-label">Fulfilment Type</span><span class="br-meta-val">${escapeHtml(rcpt.fulfilmentLabel)}</span></div>
+          <div><span class="br-meta-label">Selected Slot</span><span class="br-meta-val">${escapeHtml(rcpt.selectedSlot || "—")}</span></div>
+          <div><span class="br-meta-label">Status</span><span class="br-meta-val">${escapeHtml(rcpt.orderStatus)}</span></div>
+          <div><span class="br-meta-label">${fulfilTimeLabel}</span><span class="br-meta-val">${escapeHtml(rcpt.fulfilledAtIst || "—")}</span></div>
+          <div><span class="br-meta-label">Payment Status</span><span class="br-meta-val">${escapeHtml(rcpt.paymentLabel)}</span></div>
+          <div><span class="br-meta-label">Kitchen</span><span class="br-meta-val">Pristine Prolife Phase 1, Wakad, Pune</span></div>
+        </div>
+        <div class="br-section-head">Your Dishes</div>
+        <table class="br-table">
+          <thead>
+            <tr>
+              <th style="width:42%;">Dish</th>
+              <th style="width:18%;">Portion</th>
+              <th class="num" style="width:10%;">Qty</th>
+              <th class="num" style="width:15%;">Unit Price</th>
+              <th class="num" style="width:15%;">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${(rcpt.items || []).map(it => `
+              <tr>
+                <td><span class="br-dish-name">${escapeHtml(it.name)}</span></td>
+                <td>${escapeHtml(it.portion)}</td>
+                <td class="num">${it.qty}</td>
+                <td class="num">${fmtInr(it.unitPrice)}</td>
+                <td class="num"><strong>${fmtInr(it.lineTotal)}</strong></td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+        <div class="br-total-block">
+          <div>
+            <span class="br-total-label">Grand Total</span>
+            <span class="br-total-sub">Payment Status: ${escapeHtml(rcpt.paymentLabel)}</span>
+          </div>
+          <span class="br-total-amt">${fmtInr(rcpt.total)}</span>
+        </div>
+        ${hasNotes ? `
+          <div class="br-notes">
+            ${rcpt.isJain ? `<div><strong>Preference:</strong> Jain Preparation (No Onion / No Garlic)</div>` : ""}
+            ${rcpt.note ? `<div><strong>Customisation Note:</strong> ${escapeHtml(rcpt.note)}</div>` : ""}
+          </div>
+        ` : ""}
+        <div class="br-footer">
+          <div class="br-footer-rule"></div>
+          <p class="br-footer-thanks">Hamari kitchen se aapke ghar tak — thank you for ordering!</p>
+          <p class="br-footer-sub">Suvi’s Crazy Kitchen &bull; Pristine Prolife Phase 1, Wakad, Pune &bull; +91 9075312314</p>
+        </div>
+      `;
+      wrap.style.display = "block";
+      wrap.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    if ($("printReceiptBtn")) {
+      $("printReceiptBtn").addEventListener("click", () => window.print());
+    }
+    if ($("closeReceiptSheetBtn")) {
+      $("closeReceiptSheetBtn").addEventListener("click", () => {
+        if ($("brandedReceiptWrap")) $("brandedReceiptWrap").style.display = "none";
+      });
+    }
+
     async function loadPrivateTracking(token) {
       const view = $("privateTrackView");
       if (!view) return;
@@ -3331,14 +3575,14 @@
       }
 
       const tr = res.tracking;
-      const steps = ["Pending", "Confirmed", "Preparing", "Ready for Pickup", "Completed"];
+      const steps = tr.fulfilmentType === "pickup" ? ["Pending", "Confirmed", "Preparing", "Ready for Pickup", "Picked up"] : ["Pending", "Confirmed", "Preparing", "Ready for Pickup", "Delivered"];
       const curIdx = steps.indexOf(tr.orderStatus);
       const timelineHtml = tr.orderStatus === "Cancelled"
         ? `<div class="pay-badge pay-failed" style="margin:0.8rem 0;">Order Cancelled</div>`
         : `<div class="track-timeline">${steps.map((st, idx) => `<div class="track-step ${idx < curIdx ? "done" : (idx === curIdx ? "current" : "")}">${idx < curIdx ? "✓ " : ""}${st}</div>`).join("")}</div>`;
-      const payLabel = tr.paymentStatus === "Verified"
-        ? "Payment verified"
-        : (tr.paymentStatus === "Pending Verification" ? "Pending verification" : tr.paymentStatus);
+      const payLabel = tr.paymentLabel || (tr.paymentStatus === "Verified"
+        ? "Paid"
+        : (tr.paymentStatus === "Pending Verification" ? "Pending verification" : "Payment due"));
       const showUtrForm = tr.paymentMethod === "upi" && tr.paymentStatus !== "Verified" && tr.orderStatus !== "Cancelled";
 
       view.innerHTML = `
@@ -3362,6 +3606,12 @@
           <div style="font-size:0.83rem; color:var(--text);">
             ${(tr.items || []).map(it => `• ${escapeHtml(it.name)} (${escapeHtml(it.variantLabel || it.label || "")}) × ${it.qty}`).join("<br>")}
           </div>
+          ${tr.receiptEligible ? `
+            <div style="margin-top:0.9rem; padding-top:0.85rem; border-top:1px solid var(--line); display:flex; gap:0.55rem; flex-wrap:wrap;">
+              <button type="button" id="viewFinalReceiptBtn" class="btn-primary" style="padding:0.48rem 1.05rem; font-size:0.82rem;">View receipt</button>
+              <button type="button" id="printFinalReceiptBtn" class="btn-secondary" style="padding:0.48rem 1.05rem; font-size:0.82rem;">Print / Save as PDF</button>
+            </div>
+          ` : `<div style="margin-top:0.75rem; font-size:0.76rem; color:var(--muted);">Final receipt will be available here once your order is ${tr.fulfilmentType === "pickup" ? "marked <strong>Picked up</strong>" : "marked <strong>Delivered</strong>"}.</div>`}
           ${showUtrForm ? `
             <form id="privateUtrForm" style="margin-top:0.9rem; padding-top:0.8rem; border-top:1px dashed var(--line-strong); display:flex; gap:0.55rem; flex-wrap:wrap;">
               <input id="privateUtrInput" type="text" minlength="6" maxlength="35" class="admin-input" style="flex:1; min-width:200px;" placeholder="Enter UPI UTR / Reference No. for verification" required>
@@ -3370,6 +3620,25 @@
           ` : ""}
         </div>
       `;
+
+      if ($("brandedReceiptWrap")) $("brandedReceiptWrap").style.display = "none";
+
+      const openFinalReceipt = async (autoPrint) => {
+        const rRes = await apiRequest("POST", { action: "get_receipt", token });
+        if (!rRes || !rRes.connected || !rRes.ok || !rRes.receipt) {
+          showToast((rRes && rRes.error) || "Final receipt is not available yet.");
+          return;
+        }
+        renderBrandedReceipt(rRes.receipt);
+        if (autoPrint) setTimeout(() => window.print(), 180);
+      };
+
+      if ($("viewFinalReceiptBtn")) {
+        $("viewFinalReceiptBtn").addEventListener("click", () => openFinalReceipt(false));
+      }
+      if ($("printFinalReceiptBtn")) {
+        $("printFinalReceiptBtn").addEventListener("click", () => openFinalReceipt(true));
+      }
 
       if ($("privateUtrForm")) {
         $("privateUtrForm").addEventListener("submit", async (ev) => {

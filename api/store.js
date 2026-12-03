@@ -22,7 +22,7 @@ const KEYS = {
 
 const COOKIE_NAME = "sck_admin_session";
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
-const VALID_ORDER_STATUSES = ["Pending", "Confirmed", "Preparing", "Ready for Pickup", "Completed", "Cancelled"];
+const VALID_ORDER_STATUSES = ["Pending", "Confirmed", "Preparing", "Ready for Pickup", "Picked up", "Delivered", "Completed", "Cancelled"];
 const VALID_PAYMENT_STATUSES = ["Awaiting Payment", "Pending Verification", "Verified", "Failed", "Pay on Confirmation"];
 
 // Local fallback rate-limit map (used only if Redis is unavailable)
@@ -238,7 +238,10 @@ function normalizeOrder(o) {
     pickupDate: o.pickupDate || "",
     pickupTime: o.pickupTime || "",
     kitchenNote: o.kitchenNote || "",
-    trackingToken: o.trackingToken || ""
+    trackingToken: o.trackingToken || "",
+    fulfilmentType: o.fulfilmentType === "pickup" ? "pickup" : "delivery",
+    fulfilledAt: o.fulfilledAt || null,
+    fulfilledAtIst: o.fulfilledAtIst || ""
   };
 }
 
@@ -257,6 +260,8 @@ const PUBLIC_STATUS_LABELS = {
   "Confirmed": "Kitchen ne confirm kiya",
   "Preparing": "Ban raha hai",
   "Ready for Pickup": "Pickup ke liye ready hai",
+  "Picked up": "Picked up",
+  "Delivered": "Delivered",
   "Completed": "Completed",
   "Cancelled": "Cancelled"
 };
@@ -336,6 +341,60 @@ function validatePickupSlot(pickupDate, pickupTime, settings, nowDate) {
 function generateTrackingToken() {
   return crypto.randomBytes(24).toString("base64url");
 }
+
+function formatIstTimestamp(dateObj) {
+  const d = dateObj instanceof Date ? dateObj : new Date(dateObj || Date.now());
+  return d.toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit", month: "short", year: "numeric",
+    hour: "numeric", minute: "2-digit", hour12: true
+  }) + " IST";
+}
+
+function getReceiptPaymentLabel(paymentStatus) {
+  if (paymentStatus === "Verified") return "Paid";
+  if (paymentStatus === "Pending Verification") return "Pending verification";
+  return "Payment due";
+}
+
+function isReceiptEligible(order) {
+  if (!order) return false;
+  const fType = order.fulfilmentType === "pickup" ? "pickup" : "delivery";
+  const st = order.orderStatus || order.status || "Pending";
+  if (fType === "pickup") return st === "Picked up";
+  return st === "Delivered";
+}
+
+function buildReceiptData(order) {
+  const ord = normalizeOrder(order);
+  const fType = ord.fulfilmentType === "pickup" ? "pickup" : "delivery";
+  return {
+    orderRef: ord.id,
+    orderDate: ord.time || formatIstTimestamp(ord.createdAt),
+    fulfilmentType: fType,
+    fulfilmentLabel: fType === "pickup" ? "Pickup" : "Delivery",
+    selectedSlot: [ord.pickupDate, ord.pickupTime].filter(Boolean).join(" · "),
+    pickupDate: ord.pickupDate || "",
+    pickupTime: ord.pickupTime || "",
+    orderStatus: ord.orderStatus,
+    fulfilledAtIst: ord.fulfilledAtIst || (ord.fulfilledAt ? formatIstTimestamp(ord.fulfilledAt) : ""),
+    paymentStatus: ord.paymentStatus,
+    paymentLabel: getReceiptPaymentLabel(ord.paymentStatus),
+    isJain: Boolean(ord.isJain),
+    note: ord.note || "",
+    // Always read items & prices strictly from the saved order record (immune to later menu price changes)
+    items: (ord.items || []).map(it => ({
+      name: it.name,
+      portion: it.variantLabel || it.label || "",
+      qty: Number(it.qty) || 1,
+      unitPrice: Number(it.price) || 0,
+      lineTotal: Number(it.lineTotal != null ? it.lineTotal : (Number(it.price) || 0) * (Number(it.qty) || 1))
+    })),
+    total: Number(ord.total) || 0
+  };
+}
+
+
 
 function validateAndPriceItems(requestedItems, liveMenu) {
   if (!Array.isArray(requestedItems) || requestedItems.length === 0 || requestedItems.length > 50) {
@@ -508,7 +567,8 @@ module.exports = async function handler(req, res) {
           return res.status(400).json({ ok: false, error: priced.error });
         }
 
-        const paymentMethod = rawOrder.paymentMethod === "cod" ? "cod" : "upi";
+        const paymentMethod = (rawOrder.paymentMethod === "cod" || rawOrder.paymentMethod === "later") ? "cod" : "upi";
+        const fulfilmentType = rawOrder.fulfilmentType === "pickup" ? "pickup" : "delivery";
         const upiRef = sanitizeText(rawOrder.upiRef, 40).replace(/[^a-zA-Z0-9-]/g, "");
         if (upiRef && (upiRef.length < 6 || upiRef.length > 35)) {
           return res.status(400).json({ ok: false, error: "UPI Reference / UTR must be 6 to 35 alphanumeric characters." });
@@ -542,6 +602,9 @@ module.exports = async function handler(req, res) {
           upiRef,
           paymentStatus,
           paymentVerifiedAt: null,
+          fulfilmentType,
+          fulfilledAt: null,
+          fulfilledAtIst: "",
           orderStatus: "Pending",
           status: "Pending",
           kitchenNote: "",
@@ -611,24 +674,66 @@ module.exports = async function handler(req, res) {
         }
 
         const ord = normalizeOrder(found);
+        const eligible = isReceiptEligible(ord);
         return res.status(200).json({
           ok: true,
           connected: true,
           tracking: {
             id: ord.id,
             time: ord.time,
+            fulfilmentType: ord.fulfilmentType,
             pickupDate: ord.pickupDate,
             pickupTime: ord.pickupTime,
             orderStatus: ord.orderStatus,
             statusLabel: PUBLIC_STATUS_LABELS[ord.orderStatus] || ord.orderStatus,
+            fulfilledAtIst: ord.fulfilledAtIst || "",
             paymentMethod: ord.paymentMethod,
             paymentStatus: ord.paymentStatus,
+            paymentLabel: getReceiptPaymentLabel(ord.paymentStatus),
             hasUpiRef: Boolean(ord.upiRef),
             total: ord.total,
             isJain: Boolean(ord.isJain),
             note: ord.note || "",
-            items: ord.items
+            items: ord.items,
+            receiptEligible: eligible,
+            receipt: eligible ? buildReceiptData(ord) : null
           }
+        });
+      }
+
+      // 3A-ii. Fulfilment-Gated Final Receipt Endpoint (Enforces Delivered/Picked up on Backend)
+      if (action === "get_receipt") {
+        const rl = await checkRateLimit(cfg, "receipt", ip, 40, 900);
+        if (!rl.allowed) return res.status(429).json({ ok: false, error: "Too many receipt requests. Please wait a few minutes." });
+
+        const token = sanitizeText(body.token, 120);
+        if (!token || token.length < 16) {
+          return res.status(400).json({ ok: false, error: "Invalid private tracking link." });
+        }
+
+        const orders = await getJson(cfg, KEYS.orders, []);
+        const found = orders.find(o => o.trackingToken && safeEqual(o.trackingToken, token));
+        if (!found) {
+          return res.status(404).json({ ok: false, error: "Order not found." });
+        }
+
+        const ord = normalizeOrder(found);
+        if (!isReceiptEligible(ord)) {
+          return res.status(403).json({
+            ok: false,
+            connected: true,
+            receiptEligible: false,
+            error: ord.fulfilmentType === "pickup"
+              ? "Final receipt is available only after your order is marked Picked up."
+              : "Final receipt is available only after your order is marked Delivered."
+          });
+        }
+
+        return res.status(200).json({
+          ok: true,
+          connected: true,
+          receiptEligible: true,
+          receipt: buildReceiptData(ord)
         });
       }
 
@@ -796,6 +901,12 @@ module.exports = async function handler(req, res) {
         if (body.orderStatus && VALID_ORDER_STATUSES.includes(body.orderStatus)) {
           ord.orderStatus = body.orderStatus;
           ord.status = body.orderStatus;
+          ord.updatedAt = new Date().toISOString();
+          const nowClock = (process.env.NODE_ENV === "test" && body._testNowIso) ? new Date(body._testNowIso) : new Date();
+          if ((body.orderStatus === "Delivered" || body.orderStatus === "Picked up") && !ord.fulfilledAt) {
+            ord.fulfilledAt = nowClock.toISOString();
+            ord.fulfilledAtIst = formatIstTimestamp(nowClock);
+          }
         }
         if (body.paymentStatus && VALID_PAYMENT_STATUSES.includes(body.paymentStatus)) {
           ord.paymentStatus = body.paymentStatus;
