@@ -1234,7 +1234,7 @@
     .hero-editorial-grid {
       position: relative; z-index: 1;
       max-width: 1240px; margin: 0 auto; padding: 0 2rem;
-      display: grid; grid-template-columns: 0.94fr 1.16fr; gap: 3.1rem; align-items: center;
+      display: grid; grid-template-columns: 0.85fr 1.28fr; gap: 2.5rem; align-items: center;
     }
     .hero-badges-row {
       display: flex; flex-wrap: wrap; gap: 0.65rem; align-items: center; margin-bottom: 1.55rem;
@@ -1299,7 +1299,7 @@
       background: #24140D;
     }
     .hero-feast-img {
-      width: 100%; display: block; aspect-ratio: 16 / 11.4; object-fit: cover;
+      width: 100%; height: auto; display: block; aspect-ratio: 16 / 10; object-fit: cover; object-position: center;
     }
     .hero-photo-logo {
       position: absolute; top: 16px; right: 16px; width: 76px; height: 76px;
@@ -1377,15 +1377,18 @@
     @media (max-width: 880px) {
       .mobile-menu-btn { display: inline-flex; }
       .hero-editorial { padding: 1.5rem 0 2rem; }
-      .hero-editorial-grid { grid-template-columns: 1fr; gap: 1.65rem; padding: 0 1.25rem; }
+      .hero-editorial-grid { grid-template-columns: 1fr; gap: 1.45rem; padding: 0 0.85rem; }
       .hero-editorial-copy { text-align: left; }
       .hero-badges-row { margin-bottom: 1.1rem; }
       .hero-display { margin-bottom: 0.9rem; }
       .hero-lead { margin-bottom: 1.3rem; }
       .hero-photo-wrap { padding: 0; }
       .hero-photo-wrap::before { display: none; }
-      .hero-photo-logo { width: 64px; height: 64px; top: 10px; right: 10px; }
-      .hero-photo-loc { padding-left: 0; }
+      .hero-feast-img { width: 100%; height: auto; min-height: 240px; aspect-ratio: 16 / 10.5; object-fit: cover; object-position: center; }
+      .hero-photo-logo { width: 56px; height: 56px; top: 10px; right: 10px; }
+      .hero-photo-scrim { padding: 1.5rem 1.05rem 0.85rem; }
+      .hero-photo-title { font-size: 1.18rem; }
+      .hero-photo-loc { padding-left: 0; font-size: 0.68rem; }
       .hero-dash { display: none; }
       .hero-feature-inner { gap: 0.55rem 1.1rem; }
       .hero-feat-sep { display: none; }
