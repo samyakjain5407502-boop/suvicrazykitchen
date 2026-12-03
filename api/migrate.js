@@ -4,6 +4,12 @@
 // timestamps, and receipt eligibility. Reports duplicate ID conflicts instead of overwriting.
 
 const crypto = require("crypto");
+function hashLegacyPin(pin) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(String(pin), salt, 64).toString("hex");
+  return { salt, hash, updatedAt: new Date().toISOString() };
+}
+
 
 const LEGACY_KEYS = {
   orders: "suvis:orders",
@@ -138,6 +144,13 @@ async function runLegacyMigration(redisCmd, cfg, opts = {}) {
   // 1. Safely strip legacy settings.adminPin while preserving all other settings
   const settingsRes = await readStrictJson(redisCmd, cfg, LEGACY_KEYS.settings);
   if (settingsRes.exists && settingsRes.value && typeof settingsRes.value === "object" && "adminPin" in settingsRes.value) {
+    const legacyPin = String(settingsRes.value.adminPin || "").trim();
+    if (legacyPin) {
+      const existingAuth = await redisCmd(cfg, ["GET", "suvis:auth"]);
+      if (!existingAuth) {
+        await redisCmd(cfg, ["SET", "suvis:auth", JSON.stringify(hashLegacyPin(legacyPin))]);
+      }
+    }
     const cleaned = { ...settingsRes.value };
     delete cleaned.adminPin;
     await redisCmd(cfg, ["SET", LEGACY_KEYS.settings, JSON.stringify(cleaned)]);

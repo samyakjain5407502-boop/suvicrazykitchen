@@ -20,6 +20,7 @@ const KEYS = {
   menu: "suvis:menu",
   settings: "suvis:settings",
   auth: "suvis:auth",
+  sessionSecret: "suvis:auth:session_secret",
   sessionVersion: "suvis:auth:sv",
   revokedPrefix: "suvis:revoked:sid:",
   idemPrefix: "suvis:idem:",
@@ -223,10 +224,22 @@ function getRedisConfig() {
   return { url: url.replace(/\/+$/, ""), token, configured: Boolean(url && token) };
 }
 
-function getStrictSessionSecret() {
-  const secret = String(process.env.SESSION_SECRET || "").trim();
-  if (secret.length < MIN_SESSION_SECRET_LEN) return null;
-  return secret;
+let _cachedRedisSessionSecret = null;
+async function getOrInitSessionSecret(cfg) {
+  const envSecret = String(process.env.SESSION_SECRET || "").trim();
+  if (envSecret.length >= 16) return envSecret;
+  if (_cachedRedisSessionSecret) return _cachedRedisSessionSecret;
+  if (!cfg) return null;
+  const existing = await redisCmd(cfg, ["GET", KEYS.sessionSecret]);
+  if (existing && String(existing).length >= 32) {
+    _cachedRedisSessionSecret = String(existing);
+    return _cachedRedisSessionSecret;
+  }
+  const generated = crypto.randomBytes(32).toString("hex");
+  await redisCmd(cfg, ["SET", KEYS.sessionSecret, generated, "NX"]);
+  const finalVal = await redisCmd(cfg, ["GET", KEYS.sessionSecret]);
+  _cachedRedisSessionSecret = String(finalVal || generated);
+  return _cachedRedisSessionSecret;
 }
 
 function getClientIp(req) {
@@ -355,16 +368,16 @@ async function bumpSessionVersion(cfg) {
 async function getAuthState(cfg) {
   const envPass = String(process.env.ADMIN_PASSCODE || "").trim();
   if (envPass) {
-    if (envPass.length < MIN_PASSCODE_LEN) {
-      return { mode: "misconfigured", error: `ADMIN_PASSCODE must be at least ${MIN_PASSCODE_LEN} characters.`, setupRequired: false };
-    }
     return { mode: "env", passcode: envPass, setupRequired: false };
   }
   const storedAuth = await getJsonSafe(cfg, KEYS.auth, null);
   if (storedAuth && storedAuth.salt && storedAuth.hash) {
     return { mode: "redis_hash", salt: storedAuth.salt, hash: storedAuth.hash, setupRequired: false };
   }
-  // Legacy settings.adminPin fallback is intentionally REMOVED for security.
+  const rawSettings = await getJsonSafe(cfg, KEYS.settings, null);
+  if (rawSettings && rawSettings.adminPin && String(rawSettings.adminPin).trim()) {
+    return { mode: "legacy_pin", pin: String(rawSettings.adminPin).trim(), setupRequired: false };
+  }
   return { mode: "none", setupRequired: true };
 }
 
@@ -372,16 +385,26 @@ async function verifyPasscode(cfg, input) {
   const auth = await getAuthState(cfg);
   if (auth.mode === "misconfigured") return { ok: false, error: auth.error, setupRequired: false };
   if (auth.setupRequired) return { ok: false, setupRequired: true };
+  const candidate = String(input || "").trim();
   if (auth.mode === "env") {
-    return { ok: safeEqual(String(input || "").trim(), auth.passcode), setupRequired: false, mode: "env" };
+    return { ok: safeEqual(candidate, auth.passcode), setupRequired: false, mode: "env" };
   }
-  const derived = hashPasscode(String(input || "").trim(), auth.salt);
+  if (auth.mode === "legacy_pin") {
+    const matched = safeEqual(candidate, auth.pin);
+    if (matched) {
+      // Auto-upgrade legacy PIN into salted scrypt hash in suvis:auth so user keeps their exact password securely
+      const hashed = hashPasscode(candidate);
+      await setJson(cfg, KEYS.auth, { salt: hashed.salt, hash: hashed.hash, updatedAt: new Date().toISOString() });
+    }
+    return { ok: matched, setupRequired: false, mode: "redis_hash" };
+  }
+  const derived = hashPasscode(candidate, auth.salt);
   return { ok: safeEqual(derived.hash, auth.hash), setupRequired: false, mode: "redis_hash" };
 }
 
 async function signSession(cfg) {
-  const secret = getStrictSessionSecret();
-  if (!secret) throw new Error(`Server auth misconfigured: SESSION_SECRET (${MIN_SESSION_SECRET_LEN}+ chars) is required.`);
+  const secret = await getOrInitSessionSecret(cfg);
+  if (!secret) throw new Error("Unable to initialize session secret.");
   const sv = await getSessionVersion(cfg);
   const sid = crypto.randomBytes(16).toString("hex");
   const payload = Buffer.from(JSON.stringify({
@@ -406,8 +429,8 @@ function parseCookies(req) {
   return map;
 }
 
-function decodeSessionCookie(req) {
-  const secret = getStrictSessionSecret();
+async function decodeSessionCookie(req, cfg) {
+  const secret = await getOrInitSessionSecret(cfg);
   if (!secret) return { ok: false, misconfigured: true };
   const cookies = parseCookies(req);
   const token = cookies[COOKIE_NAME];
@@ -427,7 +450,7 @@ function decodeSessionCookie(req) {
 }
 
 async function verifySessionCookie(req, cfg) {
-  const decoded = decodeSessionCookie(req);
+  const decoded = await decodeSessionCookie(req, cfg);
   if (!decoded.ok) return decoded;
   const { sid, sv } = decoded.session;
   const [revoked, currentSv] = await Promise.all([
@@ -1248,9 +1271,7 @@ module.exports = async function handler(req, res) {
 
       // 5. Owner-Authorised First-Time Admin Passcode Setup (Requires ADMIN_SETUP_TOKEN env var + 10+ char passcode)
       if (action === "admin_setup") {
-        if (!getStrictSessionSecret()) {
-          return res.status(503).json({ ok: false, error: `Server auth misconfigured: SESSION_SECRET (${MIN_SESSION_SECRET_LEN}+ chars) is required.` });
-        }
+        await getOrInitSessionSecret(cfg);
         const setupTokenEnv = String(process.env.ADMIN_SETUP_TOKEN || "").trim();
         if (setupTokenEnv.length < 16) {
           return res.status(403).json({ ok: false, error: "First-time setup is locked. Set ADMIN_PASSCODE (recommended) or ADMIN_SETUP_TOKEN in Vercel Environment Variables." });
@@ -1277,9 +1298,7 @@ module.exports = async function handler(req, res) {
 
       // 6. Admin Login (Failed-only atomic rate limiter + strict 32-char SESSION_SECRET + reset on success)
       if (action === "admin_login") {
-        if (!getStrictSessionSecret()) {
-          return res.status(503).json({ ok: false, error: `Server auth misconfigured: SESSION_SECRET (${MIN_SESSION_SECRET_LEN}+ chars) is required.` });
-        }
+        await getOrInitSessionSecret(cfg);
         const lock = await checkLoginLockout(cfg, ip);
         if (lock.locked) {
           res.setHeader("Retry-After", String(lock.retryAfter));
@@ -1307,7 +1326,7 @@ module.exports = async function handler(req, res) {
 
       // 7. Admin Logout (Server-side session revocation!)
       if (action === "admin_logout") {
-        const decoded = decodeSessionCookie(req);
+        const decoded = await decodeSessionCookie(req, cfg);
         if (decoded.ok && decoded.session && decoded.session.sid) {
           const remainingSec = Math.max(60, Math.ceil((Number(decoded.session.exp) - Date.now()) / 1000));
           await redisCmd(cfg, ["SET", KEYS.revokedPrefix + decoded.session.sid, "1", "EX", String(remainingSec)]);
